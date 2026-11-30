@@ -10,7 +10,9 @@ import pandas as pd
 from backproof.workspace import UsageError
 
 COLUMNS = ["open", "high", "low", "close", "volume"]
-BINANCE = "https://data-api.binance.vision/api/v3/klines?symbol={s}&interval=1d&limit=1000&startTime={t}"
+BINANCE = "https://data-api.binance.vision/api/v3/klines?symbol={s}&interval={i}&limit=1000&startTime={t}"
+INTERVALS = ("1m", "5m", "15m", "30m", "1h", "4h", "1d")
+MAX_BARS = 1_000_000
 DERIBIT = "https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency={c}&kind=option"
 
 
@@ -64,23 +66,35 @@ def _get(url):
         raise UsageError(f"download failed: {e}") from None
 
 
-def download(ws, symbol, start="2019-01-01"):
-    """Completed daily candles from Binance's public market data (no account, no key)."""
-    t = int(datetime.fromisoformat(start).replace(tzinfo=timezone.utc).timestamp() * 1000)
-    now, rows = int(datetime.now(timezone.utc).timestamp() * 1000), []
-    while True:
-        batch = _get(BINANCE.format(s=check_symbol(symbol).upper(), t=t))
-        rows += [k for k in batch if k[6] < now]
+def download(ws, symbol, start="2019-01-01", interval="1d", end=None):
+    """Completed candles from Binance's public market data (no account, no key). Intraday files are named SYMBOL-1h.csv."""
+    if interval not in INTERVALS:
+        raise UsageError(f"interval must be one of {', '.join(INTERVALS)}")
+    try:
+        t = int(datetime.fromisoformat(start).replace(tzinfo=timezone.utc).timestamp() * 1000)
+        now = int(datetime.now(timezone.utc).timestamp() * 1000)
+        stop = min(now, int(datetime.fromisoformat(end).replace(tzinfo=timezone.utc).timestamp() * 1000)) if end else now
+    except ValueError:
+        raise UsageError("dates are written YYYY-MM-DD") from None
+    rows = []
+    while t < stop:
+        batch = _get(BINANCE.format(s=check_symbol(symbol).upper(), i=interval, t=t))
+        rows += [k for k in batch if k[6] < stop]  # completed candles only
+        if len(rows) > MAX_BARS:
+            raise UsageError(f"more than {MAX_BARS} candles: choose a later --start or an --end")
         if len(batch) < 1000:
             break
         t = batch[-1][0] + 1
     if not rows:
         raise UsageError(f"no candles returned for {symbol}")
     df = pd.DataFrame([k[:6] for k in rows], columns=["date", *COLUMNS])
-    df["date"] = pd.to_datetime(df["date"], unit="ms").dt.date
+    df["date"] = pd.to_datetime(df["date"], unit="ms")
+    if interval == "1d":
+        df["date"] = df["date"].dt.date
+    name = symbol.upper() + ("" if interval == "1d" else f"-{interval}")
     ws.data.mkdir(exist_ok=True)
-    df.to_csv(ws.data / f"{symbol.upper()}.csv", index=False)
-    return {"symbol": symbol.upper(), "rows": len(df), "first": str(df.date.iloc[0]), "last": str(df.date.iloc[-1])}
+    df.to_csv(ws.data / f"{name}.csv", index=False)
+    return {"symbol": name, "rows": len(df), "first": str(df.date.iloc[0]), "last": str(df.date.iloc[-1])}
 
 
 def download_options(ws, currency="BTC"):

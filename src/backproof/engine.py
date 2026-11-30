@@ -1,8 +1,12 @@
-"""Event-driven daily backtester.
+"""Event-driven backtester, for daily or intraday bars.
 
 A strategy receives one finished bar at a time and answers with a target exposure between -1 (fully short) and 1 (fully
 long). The order is filled at the NEXT bar's open with fee and slippage, so a decision can never use the price it trades at.
 Short positions pay no borrowing or funding cost: results with shorts are optimistic.
+
+Stops and targets (`stop_loss`, `take_profit`, as fractions of the entry price) act inside a bar. A single bar does not say
+which of the two was reached first, so the stop is assumed to come first and such bars are counted as ambiguous. Give finer
+`detail` bars to replay what happened inside each bar.
 """
 from collections import namedtuple
 
@@ -10,16 +14,58 @@ import numpy as np
 import pandas as pd
 
 Bar = namedtuple("Bar", "date open high low close volume")
-Result = namedtuple("Result", "equity targets trades fees")
+Result = namedtuple("Result", "equity targets trades fees stops takes ambiguous", defaults=(0, 0, 0))
+DAY = pd.Timedelta(days=1)
 
 
-def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=None):
-    """Backtest. Bars before `trade_from` only feed the strategy; no order is placed for them."""
+def periods_per_year(prices, days=365):
+    """Bars per year: `days` trading days, times the number of bars in a day for intraday data."""
+    if len(prices) < 2:
+        return days
+    step = prices.index.to_series().diff().median()
+    return days * max(int(round(DAY / step)), 1) if step < DAY else days * min(DAY / step, 1)
+
+
+def exit_level(side, entry, stop, take, high, low, opening, take_first=False):
+    """(price, kind, ambiguous) if a stop or target is reached inside this bar, else None.
+
+    The stop is assumed to come first, unless `take_first` asks for the flattering order. A bar that opens beyond a level has
+    reached that one first, whatever the assumption.
+    """
+    stop_price = entry * (1 - side * stop) if stop else None
+    take_price = entry * (1 + side * take) if take else None
+    adverse, favourable = (low, high) if side > 0 else (high, low)
+    stopped = stop_price is not None and side * (adverse - stop_price) <= 0
+    taken = take_price is not None and side * (favourable - take_price) >= 0
+    stop_gap = stopped and side * (opening - stop_price) <= 0
+    take_gap = taken and side * (opening - take_price) >= 0
+    both = stopped and taken and not (stop_gap or take_gap)
+    if taken and (take_gap or (not stop_gap and (take_first or not stopped))):
+        return (opening if take_gap else take_price), "take", both
+    if stopped:  # a gap beyond the stop fills at the open, which is worse than the stop
+        return (opening if stop_gap else stop_price), "stop", both
+    return None
+
+
+def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=None, detail=None, take_first=False):
+    """Backtest. Bars before `trade_from` only feed the strategy; no order is placed for them.
+
+    `detail`: finer bars of the same market, used only to replay stops and targets inside each bar.
+    `take_first`: when a bar reaches both, assume the target came first (only used to measure how much the order matters).
+    """
     strategy.prepare(prices.copy())
     units, target, pending, trades, paid = 0.0, 0.0, None, 0, 0.0
     start = None if trade_from is None else pd.Timestamp(trade_from)
     equity, targets = [], []
-    for row in prices.itertuples():
+    stop, take = getattr(strategy, "stop_loss", None), getattr(strategy, "take_profit", None)
+    entry, stops, takes, ambiguous = None, 0, 0, 0
+    fine = None
+    if detail is not None and (stop or take):
+        step = prices.index.to_series().diff().median()
+        starts = detail.index.searchsorted(prices.index)
+        ends = detail.index.searchsorted(prices.index[1:].append(pd.DatetimeIndex([prices.index[-1] + step])))
+        fine = (detail[["open", "high", "low"]].to_numpy(), starts, ends)
+    for i, row in enumerate(prices.itertuples()):
         bar = Bar(row.Index, row.open, row.high, row.low, row.close, row.volume)
         if pending is not None:  # 1. fill the previous decision at today's open
             total = cash + units * bar.open
@@ -28,11 +74,36 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
             if delta > 0 and units >= 0:  # a long never spends more than the cash it has, fee included
                 delta = min(delta, max(cash, 0) / (price * (1 + fee)))
             cost = abs(delta) * price * fee
+            before = units
             cash -= delta * price + cost
             units += delta
             paid += cost
-            trades += 1
+            trades += abs(delta) > 1e-12  # asking to stay flat after a stop is not a trade
             pending = None
+            if abs(units) < 1e-12:
+                entry = None
+            elif entry is None or np.sign(units) != np.sign(before):
+                entry = price  # adding to a position keeps the first entry price
+        if entry is not None and (stop or take):  # 1b. stops and targets inside the bar
+            inside = [(bar.open, bar.high, bar.low)]
+            replayed = fine is not None and fine[2][i] > fine[1][i]
+            if replayed:
+                inside = fine[0][fine[1][i]:fine[2][i]]
+            side = np.sign(units)
+            for opening, high, low in inside:
+                hit = exit_level(side, entry, stop, take, high, low, opening, take_first)
+                if hit:
+                    level, kind, both = hit
+                    price = level * (1 - side * slippage)
+                    cost = abs(units) * price * fee
+                    cash += units * price - cost
+                    paid += cost
+                    trades += 1
+                    units, entry = 0.0, None  # no new order until the strategy changes its answer
+                    stops += kind == "stop"
+                    takes += kind == "take"
+                    ambiguous += bool(both)
+                    break
         value = cash + units * bar.close  # 2. mark to market
         if value <= 0:  # ruined: the account is closed
             cash, units, value = 0.0, 0.0, 0.0
@@ -48,7 +119,7 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
     targets = pd.Series(targets, index=prices.index)
     if start is not None:
         series, targets = series.loc[start:], targets.loc[start:]
-    return Result(series, targets, trades, paid)
+    return Result(series, targets, trades, paid, stops, takes, ambiguous)
 
 
 def max_drawdown(equity):

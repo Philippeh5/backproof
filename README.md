@@ -32,6 +32,7 @@ backproof download-options && backproof surface --file deribit_btc_options.csv
 |---|---|---|
 | `causality` | Does any decision depend on later data? | removing or altering the future changes the past, or two runs differ |
 | `costs` | Does the profit survive trading costs? | it disappears when fees and slippage double |
+| `fill_detail` | Does it rely on guessing what happened inside a bar? | profit or loss depends on whether the stop or the target came first, and finer data (if given) lands on the loss side |
 | `random_timing` | Is the timing better than luck? | the same positions shifted in time often do as well |
 | `perturbed_prices` | Is it tied to one exact price history? | small noise often turns the Sharpe ratio negative |
 | `out_of_sample` | What happened in the later part of the data? | no positive risk-adjusted return |
@@ -47,6 +48,7 @@ A strategy that reads tomorrow's price is shipped as an example. On the demo dat
 |---|---|---|
 | causality | FAIL | LOOK-AHEAD: the decision of 2020-05-14 changes when later data is removed |
 | costs | SKIP | figures are meaningless while the strategy fails the causality check |
+| fill_detail | SKIP | figures are meaningless while the strategy fails the causality check |
 | random_timing | SKIP | figures are meaningless while the strategy fails the causality check |
 | perturbed_prices | SKIP | figures are meaningless while the strategy fails the causality check |
 | out_of_sample | SKIP | figures are meaningless while the strategy fails the causality check |
@@ -62,6 +64,7 @@ A classic moving-average crossover, profitable over the whole demo history, does
 |---|---|---|
 | causality | PASS | decisions never depended on later data (8 cut points, data removed and altered) |
 | costs | PASS | still profitable with doubled costs (+34.6%, +41.3% as configured) |
+| fill_detail | PASS | no stop or target: results do not depend on the order of prices inside a bar |
 | random_timing | FAIL | 10.3% of random timings do as well (Sharpe 0.33, random median -0.05) |
 | perturbed_prices | PASS | Sharpe stays positive on 100% of 200 noisy histories (median 0.40, 5% worst 0.13) |
 | out_of_sample | FAIL | from 2023-10-17: no positive risk-adjusted return (Sharpe -0.42 against -1.20) |
@@ -72,15 +75,51 @@ A classic moving-average crossover, profitable over the whole demo history, does
 **Not being rejected does not show that a strategy will make money.** It only means these particular tests did not break it.
 `validate` takes about 20 seconds on 2,500 daily bars.
 
+## Intraday data, stops and targets
+
+A strategy may set `stop_loss` and `take_profit`. One bar does not tell which was reached first, so the stop is assumed first and
+such bars are counted. Give finer data to replay them:
+
+```bash
+backproof download-data BTCUSDT --interval 1h --start 2026-01-01
+backproof download-data BTCUSDT --interval 1m --start 2026-01-01
+backproof backtest -s DipBuyer --symbol BTCUSDT-1h --detail BTCUSDT-1m
+backproof validate -s DipBuyer --symbol BTCUSDT-1h --detail BTCUSDT-1m
+```
+
+## Machine learning, walk-forward
+
+`backproof ml` trains models on past rows only, leaves out the rows whose label was not yet known (purging), predicts the next
+period, and compares each model's positions with the same positions shifted in time. Ridge and logistic regression are built in;
+`forest` and `boosting` need `pip install ".[ml]"`. On the demo data (synthetic: these figures say nothing about any market):
+
+**DEMO_A**, unseen periods from 2021-02-18: 730 bars of training, next 90 predicted, target 5 bars ahead
+
+| Model | Return | Sharpe | Max drawdown | Trades | Accuracy | Majority guess | Random timings as good |
+|---|---|---|---|---|---|---|---|
+| ridge | -71.7% | -0.57 | -80% | 220 | 51.5% | 50.9% | 92.7% |
+| logistic | -60.6% | -0.38 | -79% | 216 | 51.7% | 50.9% | 80.4% |
+
+Buy and hold: +3.3%, Sharpe 0.33. A model whose last column is above 5% has not shown timing skill. With 2 model(s) tried, one passing by luck becomes more likely with each extra model.
+
+## Web page
+
+```bash
+backproof web                     # http://127.0.0.1:8765
+```
+
+Run checks and read reports in the browser. It listens on your machine only, because running a strategy executes Python; from
+another computer, use an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 host`).
+
 ## Commands
 
 | Area | Commands |
 |---|---|
 | Set up | `init`, `show-config`, `new-strategy`, `list-strategies` |
 | Data | `download-data`, `download-options`, `list-data`, or drop your own CSV in `data/` |
-| Research | `backtest`, `compare`, `validate`, `optimize`, `walk-forward` |
+| Research | `backtest`, `compare`, `validate`, `optimize`, `walk-forward`, `ml` |
 | Quant tools | `price` (Black-Scholes, Monte Carlo, Greeks), `iv`, `surface`, `pairs`, `var`, `regimes` |
-| Agents | `skill` prints instructions for AI agents |
+| Interfaces | `web`, and `skill`, which prints instructions for AI agents |
 
 Every command accepts `--json`. Exit codes: `0` done, `1` strategy rejected, `2` something to fix in the call, `3` unexpected
 error. Reports and pictures are written to `results/`.
@@ -117,7 +156,7 @@ plus a few quantitative tools. It shares no code with Freqtrade.
 
 ## Limits
 
-- Daily bars. Intraday fill assumptions, which can change results enormously, are not covered.
+- Fills inside a bar are only as good as the finest data given; no order book.
 - One market per run; no portfolios yet.
 - Short positions pay no borrowing or funding cost.
 - Constant fee and slippage, no market impact.
@@ -125,8 +164,8 @@ plus a few quantitative tools. It shares no code with Freqtrade.
 
 ## Roadmap
 
-Not built yet: purged cross-validation, cointegration tests, GARCH, delta hedging, portfolios, intraday bars, machine learning
-models, a web interface.
+Not built yet: combinatorial purged cross-validation, cointegration tests, GARCH, delta hedging, portfolios, custom machine
+learning features.
 
 ## Development
 

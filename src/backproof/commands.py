@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 
-from backproof import data, engine, optimize, report, strategy, validate
+from backproof import data, engine, ml, optimize, report, strategy, validate
 from backproof.quant import options, pairs, regimes, risk
 from backproof.workspace import UsageError, create
 
@@ -32,6 +32,10 @@ def instance(cls, params):
 def prices_of(ws, a):
     symbol = a.symbol or ws.config["symbol"]
     return symbol, data.load(ws, symbol, a.start, a.end)
+
+
+def detail_of(ws, a):
+    return data.load(ws, a.detail) if getattr(a, "detail", None) else None
 
 
 def init(a):
@@ -65,7 +69,7 @@ def list_data(a, ws):
 
 
 def download_data(a, ws):
-    rows = [data.download(ws, s, a.start) for s in a.symbols]
+    rows = [data.download(ws, s, a.start, a.interval, a.end) for s in a.symbols]
     return rows, report.table(["Symbol", "Bars", "First", "Last"], [tuple(r.values()) for r in rows]), 0
 
 
@@ -78,16 +82,20 @@ def backtest(a, ws):
     cls = strategy.get(ws, a.strategy)
     params = parameters(cls, a.param)
     symbol, prices = prices_of(ws, a)
-    costs, periods = validate.costs(ws.config), ws.config["periods_per_year"]
-    result = engine.run(prices, instance(cls, params), **costs)
+    costs, periods = validate.costs(ws.config), validate.periods_of(prices, ws.config)
+    detail = detail_of(ws, a)
+    result = engine.run(prices, instance(cls, params), detail=detail, **costs)
     hold = engine.run(prices, validate.Replay([1.0] * len(prices)), **costs)
     mine, reference = engine.metrics(result.equity, periods), engine.metrics(hold.equity, periods)
     name = f"backtest_{cls.__name__}_{symbol}"
     picture = report.lines(ws, name, {cls.__name__: result.equity, "Buy and hold": hold.equity}, f"{symbol}: equity", log=bool((result.equity > 0).all()))
     out = {"strategy": cls.__name__, "params": {**cls.params, **params}, "symbol": symbol, "start": str(prices.index[0].date()),
-           "end": str(prices.index[-1].date()), "metrics": mine, "trades": result.trades, "fees": result.fees, "buy_and_hold": reference, "plot": picture}
+           "end": str(prices.index[-1].date()), "metrics": mine, "trades": result.trades, "fees": result.fees, "buy_and_hold": reference, "plot": picture,
+           "stops": result.stops, "targets_reached": result.takes, "ambiguous_bars": result.ambiguous, "detail": a.detail}
     text = (f"**{cls.__name__} on {symbol}**, {out['start']} to {out['end']}, fee {ws.config['fee']:.2%} and slippage {ws.config['slippage']:.2%}\n\n"
             + report.table(report.METRIC_HEADERS, [report.metric_row(cls.__name__, mine, result.trades), report.metric_row("Buy and hold", reference, hold.trades)])
+            + (f"\n\n{result.stops} stops and {result.takes} targets; {result.ambiguous} bars reached both and were counted as stops."
+               if cls.stop_loss or cls.take_profit else "")
             + f"\n\nA backtest alone proves little: `backproof validate -s {cls.__name__}`")
     out["report"] = report.save(ws, name, out, text)
     return out, text, 0
@@ -99,7 +107,7 @@ def compare(a, ws):
     for name in a.strategy:
         cls = strategy.get(ws, name)
         result = engine.run(prices, instance(cls, {}), **validate.costs(ws.config))
-        rows.append({"strategy": name, "trades": result.trades, **engine.metrics(result.equity, ws.config["periods_per_year"])})
+        rows.append({"strategy": name, "trades": result.trades, **engine.metrics(result.equity, validate.periods_of(prices, ws.config))})
         curves[name] = result.equity
     rows.sort(key=lambda r: r["sharpe"], reverse=True)
     key = f"compare_{symbol}"
@@ -141,7 +149,7 @@ def run_validate(a, ws):
     params = parameters(cls, a.param)
     instance(cls, params)
     symbol, prices = prices_of(ws, a)
-    out = validate.validate(cls, prices, ws.config, params)
+    out = validate.validate(cls, prices, ws.config, params, detail_of(ws, a))
     out["symbol"] = symbol
     mark = {"pass": "PASS", "fail": "FAIL", "warn": "WARN", "skipped": "SKIP"}
     text = (f"**Validation of {cls.__name__} on {symbol}**, {out['start']} to {out['end']}, parameters {out['params'] or 'none'}\n\n"
@@ -203,7 +211,7 @@ def run_pairs(a, ws):
     x, y = both.iloc[:, 0], both.iloc[:, 1]
     daily, entries, _ = pairs.backtest(x, y, window=a.window, fee=ws.config["fee"] + ws.config["slippage"], entry=a.entry, exit=a.exit, stop=a.stop)
     equity = ws.config["cash"] * (1 + daily).cumprod()
-    m = engine.metrics(equity, ws.config["periods_per_year"])
+    m = engine.metrics(equity, validate.periods_of(both, ws.config))
     key = f"pairs_{a.first}_{a.second}"
     out = {"pair": [a.first, a.second], "window": a.window, "entries": entries, "metrics": m,
            "plot": report.lines(ws, key, {"Pairs strategy": equity}, f"{a.first} against {a.second}")}
@@ -240,7 +248,7 @@ def run_regimes(a, ws):
     train = logs.loc[logs.index < cut]
     start, trans, mean, std = regimes.fit_hmm(train.to_numpy())
     calm = pd.Series(regimes.forward(logs.to_numpy(), start, trans, mean, std)[0][:, 0], index=logs.index)
-    stay, periods = regimes.mean_stay(trans), ws.config["periods_per_year"]
+    stay, periods = regimes.mean_stay(trans), validate.periods_of(prices, ws.config)
     states = [{"regime": n, "mean_per_year": float(mean[i] * periods), "volatility_per_year": float(std[i] * np.sqrt(periods)),
                "stay_probability": float(trans[i, i]), "mean_stay_bars": float(stay[i])} for i, n in enumerate(("calm", "turbulent"))]
     key = f"regimes_{symbol}"
@@ -252,3 +260,44 @@ def run_regimes(a, ws):
             + f"\n\nTurbulent regime today: {out['turbulent_probability_now']:.0%}")
     out["report"] = report.save(ws, key, out, text)
     return out, text, 0
+
+
+def run_ml(a, ws):
+    symbol, prices = prices_of(ws, a)
+    rows, curves = [], {}
+    for name in a.models:
+        row, equity = ml.evaluate(prices, name, ws.config, a.horizon, a.train, a.test, a.threshold, a.short)
+        rows.append(row)
+        curves[name] = equity
+    start = curves[a.models[0]].index[0]
+    tail = prices.loc[start:]
+    hold = engine.run(tail, validate.Replay([1.0] * len(tail)), **validate.costs(ws.config))
+    reference = engine.metrics(hold.equity, validate.periods_of(prices, ws.config))
+    curves["Buy and hold"] = hold.equity
+    key = f"ml_{symbol}"
+    out = {"symbol": symbol, "horizon": a.horizon, "train": a.train, "test": a.test, "results": rows, "buy_and_hold": reference,
+           "plot": report.lines(ws, key, curves, f"{symbol}: walk-forward models", log=all((c > 0).all() for c in curves.values()))}
+    limit = ws.config["validate"]["max_p_value"]
+    text = (f"**{symbol}**, unseen periods from {start:%Y-%m-%d}: {a.train} bars of training, next {a.test} predicted, target {a.horizon} bars ahead\n\n"
+            + report.table(["Model", "Return", "Sharpe", "Max drawdown", "Trades", "Accuracy", "Majority guess", "Random timings as good"],
+                           [(r["model"], report.percent(r["return"]), f"{r['sharpe']:.2f}", f"{r['max_drawdown']:.0%}", r["trades"], f"{r['accuracy']:.1%}",
+                             f"{r['accuracy_of_always_guessing_the_majority']:.1%}", "never traded" if r["p_value"] is None else f"{r['p_value']:.1%}") for r in rows])
+            + f"\n\nBuy and hold: {report.percent(reference['return'])}, Sharpe {reference['sharpe']:.2f}. A model whose last column is above {limit:.0%} "
+            f"has not shown timing skill. With {len(rows)} model(s) tried, one passing by luck becomes more likely with each extra model.")
+    out["report"] = report.save(ws, key, out, text)
+    return out, text, 0
+
+
+def run_web(a, ws):
+    from backproof import web
+    try:
+        httpd = web.server(ws, a.port)
+    except OSError as e:
+        raise UsageError(f"cannot listen on port {a.port}: {e.strerror}") from None
+    url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    print(f"backproof web on {url} (Ctrl+C to stop)", flush=True)
+    try:
+        httpd.serve_forever()
+    finally:
+        httpd.server_close()
+    return {"url": url}, "stopped", 0

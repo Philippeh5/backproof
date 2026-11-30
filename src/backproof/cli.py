@@ -57,12 +57,28 @@ def build_parser():
     p = add("download-data", commands.download_data, "daily candles from Binance public data")
     p.add_argument("symbols", nargs="+", metavar="SYMBOL")
     p.add_argument("--start", default="2019-01-01")
+    p.add_argument("--end")
+    p.add_argument("--interval", default="1d", choices=("1m", "5m", "15m", "30m", "1h", "4h", "1d"))
     add("download-options", commands.download_options, "option quotes from Deribit public data").add_argument("--currency", default="BTC", choices=("BTC", "ETH"))
-    strategy(add("backtest", commands.backtest, "run a strategy on past data"))
+    def detail(p):
+        p.add_argument("--detail", help="finer data of the same market, e.g. BTCUSDT-1m, to replay stops and targets")
+        return p
+
+    detail(strategy_p := add("backtest", commands.backtest, "run a strategy on past data"))
+    strategy(strategy_p)
     p = add("compare", commands.compare, "several strategies side by side")
     p.add_argument("-s", "--strategy", nargs="+", required=True)
     market(p)
-    strategy(add("validate", commands.run_validate, "try to break a backtest: look-ahead, costs, luck, overfitting"))
+    p = detail(add("validate", commands.run_validate, "try to break a backtest: look-ahead, costs, luck, overfitting"))
+    strategy(p)
+    p = add("ml", commands.run_ml, "walk-forward machine learning models, compared with random timing")
+    p.add_argument("--models", nargs="+", default=["ridge", "logistic"], choices=("ridge", "logistic", "forest", "boosting"))
+    p.add_argument("--horizon", type=positive, default=5, help="bars ahead the model tries to predict")
+    p.add_argument("--train", type=positive, default=730)
+    p.add_argument("--test", type=positive, default=90)
+    p.add_argument("--threshold", type=float, default=0.55, help="probability needed to take a position")
+    p.add_argument("--short", action="store_true", help="allow short positions")
+    market(p)
     p = add("optimize", commands.run_optimize, "search parameters on the first part of the data")
     strategy(p, params=False)
     p.add_argument("--metric", default="sharpe", choices=("sharpe", "sortino", "cagr"))
@@ -96,6 +112,7 @@ def build_parser():
     market(p)
     p.add_argument("--window", type=positive, default=365)
     market(add("regimes", commands.run_regimes, "calm and turbulent regimes (hidden Markov model)"))
+    add("web", commands.run_web, "local web page to run checks and read reports").add_argument("--port", type=int, default=8765)
     add("skill", skill, "print instructions for AI agents (SKILL.md)")
     return ap
 

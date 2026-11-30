@@ -19,7 +19,10 @@ Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says whic
 | Backtest, compare | `backproof backtest -s MyIdea --param lookback=30`, `backproof compare -s A B` |
 | **Check a result** | `backproof validate -s MyIdea` |
 | Search parameters | `backproof optimize -s MyIdea`, `backproof walk-forward -s MyIdea` |
+| Intraday | `download-data X --interval 1h` (file `X-1h`), `--detail X-1m` on `backtest` and `validate` to replay stops |
+| Models | `backproof ml --models ridge logistic` (walk-forward, purged); a p-value above 5% means no timing skill shown |
 | Tools | `price`, `iv`, `surface`, `pairs A B`, `var`, `regimes` |
+| Web page | `backproof web` (this machine only; do not start it unless asked) |
 
 Reports are written to `DIR/results/` (JSON, Markdown, PNG).
 

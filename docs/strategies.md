@@ -10,6 +10,19 @@ Put `.py` files in the `strategies/` folder of your user directory. `backproof n
 | `prepare(prices)` | optional: compute indicators from the whole table. Convenient, and where look-ahead creeps in |
 | `on_bar(bar)` | receives `date, open, high, low, close, volume`; returns exposure from -1 (short) to 1 (long) |
 
+## Stops and targets
+
+```python
+class MyStrategy(Strategy):
+    stop_loss = 0.03      # leave 3% against the entry price
+    take_profit = 0.02    # leave 2% in favour
+```
+
+After a stop or target the engine stays flat until `on_bar` returns a different value than before. A gap beyond a stop fills at
+the open. The entry price of a position is its first fill.
+
+## Orders
+
 An order is sent only when the returned value changes, and filled at the next bar's open. The position is not rebalanced in
 between.
 

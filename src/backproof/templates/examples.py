@@ -45,3 +45,24 @@ class Momentum(Strategy):
         if self.closes[-1] > self.closes[0]:
             return 1.0
         return -1.0 if self.p["short"] else 0.0
+
+
+class DipBuyer(Strategy):
+    """Buys after a fall, with a close target and a stop: its result depends heavily on what happens inside each bar."""
+
+    params = {"drop": 0.005, "hold": 24}
+    stop_loss = 0.02
+    take_profit = 0.006
+
+    def setup(self):
+        self.previous = None
+        self.left = 0
+
+    def on_bar(self, bar):
+        fell = self.previous is not None and bar.close < self.previous * (1 - self.p["drop"])
+        self.previous = bar.close
+        if self.left:
+            self.left -= 1  # the position ends at its stop, its target, or after `hold` bars
+        elif fell:
+            self.left = self.p["hold"]
+        return 1.0 if self.left else 0.0

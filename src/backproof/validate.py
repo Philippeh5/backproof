@@ -27,6 +27,10 @@ def combinations(grid, defaults):
     return [{**defaults, **dict(zip(grid, values))} for values in itertools.product(*grid.values())]
 
 
+def periods_of(prices, config):
+    return engine.periods_per_year(prices, config["periods_per_year"])
+
+
 def costs(config, multiplier=1.0):
     return {"cash": config["cash"], "fee": config["fee"] * multiplier, "slippage": config["slippage"] * multiplier}
 
@@ -65,8 +69,8 @@ def causality(cls, params, prices, config, rng):
     return check("causality", "pass", f"decisions never depended on later data ({len(cuts)} cut points, data removed and altered)")
 
 
-def cost_stress(cls, params, prices, config):
-    out = {f"x{m}": engine.run(prices, cls(**params), **costs(config, m)).equity for m in (0, 1, 2, 3)}
+def cost_stress(cls, params, prices, config, detail=None):
+    out = {f"x{m}": engine.run(prices, cls(**params), detail=detail, **costs(config, m)).equity for m in (0, 1, 2, 3)}
     values = {k: float(v.iloc[-1] / v.iloc[0] - 1) for k, v in out.items()}
     if values["x1"] <= 0:
         return check("costs", "fail", f"loses money at the configured costs ({values['x1']:+.1%})", returns=values)
@@ -76,25 +80,61 @@ def cost_stress(cls, params, prices, config):
 
 
 class Replay(Strategy):
-    def __init__(self, targets):
+    """Plays back a list of decisions. `like` gives it the stop and target of the strategy they came from."""
+
+    def __init__(self, targets, like=None):
         super().__init__()
         self.values = iter(targets)
+        if like is not None:
+            self.stop_loss, self.take_profit = like.stop_loss, like.take_profit
 
     def on_bar(self, bar):
         return next(self.values)
 
 
-def random_control(cls, params, prices, config, rng):
+def fill_detail(cls, params, prices, config, detail):
+    """Does the sign of the result depend on guessing what happened first inside a bar?"""
+    if not (cls.stop_loss or cls.take_profit):
+        return check("fill_detail", "pass", "no stop or target: results do not depend on the order of prices inside a bar")
+    runs = {"stop_first": engine.run(prices, cls(**params), **costs(config)),
+            "target_first": engine.run(prices, cls(**params), take_first=True, **costs(config))}
+    if detail is not None:
+        inside = detail.loc[prices.index[0]:]
+        covered = len(np.unique(prices.index.searchsorted(inside.index, side="right"))) / len(prices)
+        if covered < 0.9:
+            raise UsageError(f"the detail data covers {covered:.0%} of the bars; at least 90% is needed")
+        runs["finer_data"] = engine.run(prices, cls(**params), detail=detail, **costs(config))
+    values = {name: float(r.equity.iloc[-1] / r.equity.iloc[0] - 1) for name, r in runs.items()}
+    ambiguous = runs["stop_first"].ambiguous
+    text = ", ".join(f"{name.replace('_', ' ')} {value:+.1%}" for name, value in values.items())
+    depends = len({value > 0 for value in values.values()}) > 1
+    if detail is None:
+        if depends:
+            status, text = "fail", f"profit or loss depends on the order assumed inside a bar ({text}): give finer data with --detail"
+        elif ambiguous:
+            status, text = "warn", f"same sign in both orders, but {ambiguous} bars reached stop and target ({text}): check with --detail"
+        else:
+            status = "pass"
+    elif depends:
+        truth = values["finer_data"] > 0
+        status = "warn" if truth else "fail"
+        text = f"the order inside a bar changes the sign; finer data lands on the {'profit' if truth else 'loss'} side ({text})"
+    else:
+        status, text = "pass", f"the sign does not depend on the order inside a bar ({text})"
+    return check("fill_detail", status, text, returns=values, ambiguous=ambiguous)
+
+
+def random_control(cls, params, prices, config, rng, detail=None):
     """Same positions, same activity, random timing: the strategy's own decisions shifted in time (circularly)."""
-    periods, runs = config["periods_per_year"], config["validate"]["random_runs"]
-    result = engine.run(prices, cls(**params), **costs(config))
+    periods, runs = periods_of(prices, config), config["validate"]["random_runs"]
+    result = engine.run(prices, cls(**params), detail=detail, **costs(config))
     targets = result.targets.to_numpy()
     if np.ptp(targets) == 0:
         return check("random_timing", "fail", "the position never changes: there is no timing to tell apart from luck")
     real = engine.metrics(result.equity, periods)["sharpe"]
     margin = max(len(targets) // 20, 1)
-    others = np.array([engine.metrics(engine.run(prices, Replay(np.roll(targets, shift)), **costs(config)).equity, periods)["sharpe"]
-                       for shift in rng.integers(margin, len(targets) - margin, runs)])
+    others = np.array([engine.metrics(engine.run(prices, Replay(np.roll(targets, shift), like=cls), detail=detail, **costs(config)).equity,
+                                      periods)["sharpe"] for shift in rng.integers(margin, len(targets) - margin, runs)])
     p = float((1 + (others >= real).sum()) / (1 + runs))
     ok = p <= config["validate"]["max_p_value"]
     return check("random_timing", "pass" if ok else "fail",
@@ -105,7 +145,7 @@ def random_control(cls, params, prices, config, rng):
 def perturbation(cls, params, prices, config, rng):
     runs, noise = config["validate"]["perturbations"], config["validate"]["noise"]
     values = np.array([engine.metrics(engine.run(stats.perturb(prices, noise, rng), cls(**params), **costs(config)).equity,
-                                      config["periods_per_year"])["sharpe"] for _ in range(runs)])
+                                      periods_of(prices, config))["sharpe"] for _ in range(runs)])
     share = float((values > 0).mean())
     ok = share >= config["validate"]["min_positive_perturbations"]
     quantiles = [float(q) for q in np.quantile(values, [0.05, 0.5, 0.95])]
@@ -123,7 +163,7 @@ def split_point(prices, config):
 
 def out_of_sample(cls, params, prices, config):
     """The later part of the data. It only means something if parameters were not chosen using it."""
-    cut, periods = split_point(prices, config), config["periods_per_year"]
+    cut, periods = split_point(prices, config), periods_of(prices, config)
     mine = engine.metrics(engine.run(prices, cls(**params), trade_from=cut, **costs(config)).equity, periods)
     from_cut = prices.loc[cut:]
     hold = engine.metrics(engine.run(from_cut, Replay([1.0] * len(from_cut)), **costs(config)).equity, periods)
@@ -139,7 +179,7 @@ def out_of_sample(cls, params, prices, config):
 
 def deflated(cls, params, prices, config):
     """Corrects the in-sample Sharpe ratio for the number of parameter combinations that could have been tried."""
-    cut, periods = split_point(prices, config), config["periods_per_year"]
+    cut, periods = split_point(prices, config), periods_of(prices, config)
     train = prices.loc[prices.index < cut]
     trials = [s for s in (build(cls, c) for c in combinations(cls.grid, cls.params)) if s is not None]
     sharpes = [engine.metrics(engine.run(train, s, **costs(config)).equity, periods)["sharpe"] / np.sqrt(periods) for s in trials]
@@ -157,7 +197,7 @@ def deflated(cls, params, prices, config):
                  probability=probability, luck_sharpe=float(bar * np.sqrt(periods)), trials=len(trials))
 
 
-def validate(cls, prices, config, params=None):
+def validate(cls, prices, config, params=None, detail=None):
     params = {**cls.params, **(params or {})}
     rng = np.random.default_rng(config["seed"])
     if len(prices) < 100:
@@ -165,9 +205,10 @@ def validate(cls, prices, config, params=None):
     checks = [causality(cls, params, prices, config, rng)]
     if checks[0]["status"] == "fail":
         checks += [check(n, "skipped", "figures are meaningless while the strategy fails the causality check")
-                   for n in ("costs", "random_timing", "perturbed_prices", "out_of_sample", "deflated_sharpe")]
+                   for n in ("costs", "fill_detail", "random_timing", "perturbed_prices", "out_of_sample", "deflated_sharpe")]
     else:
-        checks += [cost_stress(cls, params, prices, config), random_control(cls, params, prices, config, rng),
+        checks += [cost_stress(cls, params, prices, config, detail), fill_detail(cls, params, prices, config, detail),
+                   random_control(cls, params, prices, config, rng, detail),
                    perturbation(cls, params, prices, config, rng), out_of_sample(cls, params, prices, config),
                    deflated(cls, params, prices, config)]
     failed = [c["check"] for c in checks if c["status"] == "fail"]

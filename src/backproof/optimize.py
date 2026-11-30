@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 
 from backproof import engine
-from backproof.validate import build, combinations, costs, split_point
+from backproof.validate import build, combinations, costs, periods_of, split_point
 from backproof.workspace import UsageError
 
 
@@ -12,7 +12,7 @@ def rank(cls, prices, config, grid=None, metric="sharpe"):
     for params in combinations(grid or cls.grid, cls.params):
         strategy = build(cls, params)
         if strategy is not None:
-            m = engine.metrics(engine.run(prices, strategy, **costs(config)).equity, config["periods_per_year"])
+            m = engine.metrics(engine.run(prices, strategy, **costs(config)).equity, periods_of(prices, config))
             rows.append({"params": params, **m})
     if not rows:
         raise UsageError("no valid parameter combination")
@@ -27,7 +27,7 @@ def optimize(cls, prices, config, metric="sharpe", top=10):
     rows = rank(cls, prices.loc[prices.index < cut], config, metric=metric)
     for row in rows[:top]:
         later = engine.run(prices, cls(**row["params"]), trade_from=cut, **costs(config))
-        row["out_of_sample"] = engine.metrics(later.equity, config["periods_per_year"])
+        row["out_of_sample"] = engine.metrics(later.equity, periods_of(prices, config))
     return {"strategy": cls.__name__, "split": str(cut.date()), "metric": metric, "combinations": len(rows), "top": rows[:top]}
 
 
@@ -50,4 +50,4 @@ def walk_forward(cls, prices, config, train=730, test=180, metric="sharpe"):
     joined = pd.concat(pieces)
     equity = config["cash"] * (1 + joined).cumprod()
     return {"strategy": cls.__name__, "train_bars": train, "test_bars": test, "windows": windows,
-            "unseen": engine.metrics(equity, config["periods_per_year"])}, equity
+            "unseen": engine.metrics(equity, periods_of(prices, config))}, equity

@@ -11,6 +11,12 @@ future data fetched from somewhere else by the strategy itself. If it fails, the
 ## costs
 The backtest at 0, 1, 2 and 3 times the configured fee and slippage.
 
+## fill_detail
+Only meaningful for strategies with `stop_loss` or `take_profit`. The strategy is run assuming the stop comes first when a bar
+reaches both, then assuming the target does, and with `--detail` on the finer data. It fails when profit or loss depends on that
+order and no finer data settles it in favour of profit; with finer data on the profit side it warns. A strategy that loses either
+way passes this check: `costs` is the one that rejects it. The `costs` and `random_timing` checks use the finer data too.
+
 ## random_timing
 The strategy's own positions are shifted in time by random offsets and replayed. Exposure and number of changes stay about the
 same; only the timing is destroyed. The p-value is the share of shifted versions with at least the same Sharpe ratio. A position

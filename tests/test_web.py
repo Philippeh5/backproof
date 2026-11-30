@@ -1,0 +1,68 @@
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+
+from backproof import web
+
+
+@pytest.fixture(scope="module")
+def site(ws):
+    httpd = web.server(ws, 0)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def call(url, body=None, headers=None, raw=None):
+    payload = raw if raw is not None else None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(url, data=payload, headers=headers if headers is not None else ({"X-Backproof": "1"} if payload else {}))
+    try:
+        with urllib.request.urlopen(request, timeout=120) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def test_pages_answer_and_only_to_the_local_name(site):
+    for path in ("/", "/app.js", "/style.css", "/api/overview", "/api/jobs"):
+        assert call(site + path)[0] == 200, path
+    assert call(site + "/api/overview", headers={"Host": "evil.example"})[0] == 403
+
+
+@pytest.mark.parametrize("path", ["/api/report?name=../backproof", "/api/report?name=.x", "/picture/../backproof.json", "/../pyproject.toml", "/api/x"])
+def test_no_file_outside_results(site, path):
+    assert call(site + path)[0] == 404
+
+
+@pytest.mark.parametrize("body", [
+    {"command": "init", "symbol": "DEMO_A"}, {"command": "backtest", "symbol": "../x", "strategy": "SmaCross"},
+    {"command": "backtest", "symbol": "DEMO_A", "strategy": "--help"}, {"command": "compare", "symbol": "DEMO_A", "strategies": []},
+    {"command": "ml", "symbol": "DEMO_A", "models": ["x"]}, {"command": "optimize", "symbol": "DEMO_A", "strategy": "SmaCross", "detail": "DEMO_B"},
+])
+def test_bad_runs_are_refused(site, body):
+    assert call(site + "/api/run", body)[0] == 400
+
+
+def test_post_needs_the_page_header_and_valid_json(site):
+    assert call(site + "/api/run", {"command": "backtest"}, headers={})[0] == 403
+    for raw in (b"[1]", b"nope", b"x" * 5000):
+        assert call(site + "/api/run", raw=raw)[0] == 400
+
+
+def test_a_run_produces_a_readable_report(site):
+    code, body = call(site + "/api/run", {"command": "backtest", "symbol": "DEMO_A", "strategy": "SmaCross"})
+    assert code == 200
+    wanted = json.loads(body)["id"]
+    for _ in range(200):
+        job = next(j for j in json.loads(call(site + "/api/jobs")[1]) if j["id"] == wanted)
+        if job["state"] not in ("waiting", "running"):
+            break
+        time.sleep(0.3)
+    assert job["state"] == "done", job
+    found = json.loads(call(site + "/api/report?name=backtest_SmaCross_DEMO_A")[1])
+    assert "Sharpe" in found["text"] and call(site + found["picture"])[0] == 200

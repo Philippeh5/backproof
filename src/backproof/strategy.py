@@ -15,6 +15,8 @@ class Strategy:
 
     params: dict = {}
     grid: dict = {}
+    stop_loss = None  # e.g. 0.05: leave when the price moves 5% against the entry
+    take_profit = None  # e.g. 0.02: leave when it moves 2% in favour
 
     def __init__(self, **overrides):
         unknown = set(overrides) - set(self.params)
