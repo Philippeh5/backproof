@@ -1,0 +1,31 @@
+# The validation checks
+
+Thresholds are in `backproof.json` under `validate`. Every random step uses the configured `seed`, so a report can be reproduced.
+
+## causality
+The strategy is run on the full data, then on data cut at several dates, then on data altered after those dates. Decisions before
+the date must be identical. This catches `shift(-1)`, statistics computed over the whole sample, and unseeded randomness.
+It cannot see information that is already inside your price file (a survivor-only list of symbols, adjusted or revised data), or
+future data fetched from somewhere else by the strategy itself. If it fails, the other checks are skipped.
+
+## costs
+The backtest at 0, 1, 2 and 3 times the configured fee and slippage.
+
+## random_timing
+The strategy's own positions are shifted in time by random offsets and replayed. Exposure and number of changes stay about the
+same; only the timing is destroyed. The p-value is the share of shifted versions with at least the same Sharpe ratio. A position
+that never changes has no timing to test and fails. The shifts are not independent draws, so treat the p-value as approximate.
+
+## perturbed_prices
+Noise, a fraction of daily volatility, is added to each day's return, and the strategy is re-run. Passing mostly shows that the
+result does not hang on exact prices.
+
+## out_of_sample
+Metrics from the split date onwards, next to buy and hold. **It is only unseen data if you did not look at it while designing the
+strategy.** Each time you change the strategy and run `validate` again, it becomes less so.
+
+## deflated_sharpe
+Bailey and Lopez de Prado (2014). With a declared `grid`, every combination is run before the split; the probability asks whether
+the validated parameters beat the Sharpe ratio that the best of that many unskilled variants would show. Combinations are
+correlated, and variants you tried by hand are not counted. A long-only rule in a rising market can score high without timing
+skill: read it together with `random_timing` and buy and hold.

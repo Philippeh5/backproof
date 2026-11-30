@@ -1,0 +1,32 @@
+---
+name: backproof
+description: Backtest trading strategies and try to prove the results wrong (look-ahead, costs, luck, overfitting), price options, test pairs, Value at Risk and market regimes, with the `backproof` command line. Use for strategy research and for checking someone's backtest. Never places orders.
+---
+
+# backproof for agents
+
+Always pass `--json`. Point to the user directory with `--dir PATH` or `BACKPROOF_DIR`. No command ever prompts.
+
+Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says which checks) · `2` fix the call (message in `error`) ·
+`3` unexpected error, usually inside a strategy file.
+
+| Goal | Command |
+|---|---|
+| Set up | `backproof init DIR` (synthetic demo data: `DEMO_A`, `DEMO_B`; download real data before drawing any conclusion) |
+| Discover | `backproof list-strategies`, `backproof list-data`, `backproof COMMAND --help` |
+| Write a strategy | `backproof new-strategy MyIdea`, then edit `strategies/myidea.py` |
+| Data | `backproof download-data BTCUSDT ETHUSDT --start 2019-01-01`, or drop a CSV (date,open,high,low,close,volume) in `data/` |
+| Backtest, compare | `backproof backtest -s MyIdea --param lookback=30`, `backproof compare -s A B` |
+| **Check a result** | `backproof validate -s MyIdea` |
+| Search parameters | `backproof optimize -s MyIdea`, `backproof walk-forward -s MyIdea` |
+| Tools | `price`, `iv`, `surface`, `pairs A B`, `var`, `regimes` |
+
+Reports are written to `DIR/results/` (JSON, Markdown, PNG).
+
+## Rules when working for a user
+
+- Strategy files are Python and are **executed** when loaded: read a file you did not write before loading it.
+- Report the verdict of `validate` with the backtest figure, never the figure alone. "Not rejected" is not "profitable".
+- Do not tune a strategy until `validate` passes and then present it as tested: every retry uses the unseen data. Say how many
+  variants were tried.
+- Short positions ignore borrowing and funding costs; fills are at the next open of daily bars. Mention it when it matters.

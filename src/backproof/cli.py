@@ -1,0 +1,129 @@
+"""Command line. Exit codes: 0 done, 1 `validate` rejected the strategy, 2 something the user can fix, 3 unexpected error."""
+import argparse
+import json
+import os
+import sys
+
+from backproof import __version__, commands
+from backproof.workspace import UsageError, Workspace
+
+NEEDS_NO_WORKSPACE = {"init", "price", "iv", "skill"}
+
+
+def positive(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be a positive number")
+    return value
+
+
+def skill(a):
+    from backproof.workspace import packaged
+    text = (packaged("templates") / "SKILL.md").read_text("utf-8")
+    return {"skill": text}, text, 0
+
+
+def build_parser():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print machine-readable output")
+    common.add_argument("--dir", default=argparse.SUPPRESS, help="user directory (default: $BACKPROOF_DIR or the current directory)")
+    ap = argparse.ArgumentParser(prog="backproof", parents=[common],
+                                 description="Backtest a strategy, then try hard to prove the result wrong. Research only: no order is ever placed.")
+    ap.add_argument("--version", action="version", version=f"backproof {__version__}")
+    sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def add(name, func, text):
+        p = sub.add_parser(name, help=text, description=text, parents=[common])
+        p.set_defaults(func=func)
+        return p
+
+    def market(p, symbol=True):
+        if symbol:
+            p.add_argument("--symbol", help="data file name without .csv (default: from the config)")
+        p.add_argument("--start", help="first date, YYYY-MM-DD")
+        p.add_argument("--end", help="last date, YYYY-MM-DD")
+
+    def strategy(p, params=True):
+        p.add_argument("-s", "--strategy", required=True)
+        if params:
+            p.add_argument("--param", action="append", metavar="NAME=VALUE", help="override a parameter (repeatable)")
+        market(p)
+
+    add("init", commands.init, "create a user directory with demo data and examples").add_argument("path", nargs="?", default="backproof_data")
+    add("show-config", commands.show_config, "show the settings in use")
+    add("new-strategy", commands.new_strategy, "write a strategy template").add_argument("name")
+    add("list-strategies", commands.list_strategies, "strategies found in the user directory")
+    add("list-data", commands.list_data, "price files available")
+    p = add("download-data", commands.download_data, "daily candles from Binance public data")
+    p.add_argument("symbols", nargs="+", metavar="SYMBOL")
+    p.add_argument("--start", default="2019-01-01")
+    add("download-options", commands.download_options, "option quotes from Deribit public data").add_argument("--currency", default="BTC", choices=("BTC", "ETH"))
+    strategy(add("backtest", commands.backtest, "run a strategy on past data"))
+    p = add("compare", commands.compare, "several strategies side by side")
+    p.add_argument("-s", "--strategy", nargs="+", required=True)
+    market(p)
+    strategy(add("validate", commands.run_validate, "try to break a backtest: look-ahead, costs, luck, overfitting"))
+    p = add("optimize", commands.run_optimize, "search parameters on the first part of the data")
+    strategy(p, params=False)
+    p.add_argument("--metric", default="sharpe", choices=("sharpe", "sortino", "cagr"))
+    p.add_argument("--top", type=positive, default=10)
+    p = add("walk-forward", commands.run_walk_forward, "re-optimise on a rolling window and trade the next one")
+    strategy(p, params=False)
+    p.add_argument("--train", type=positive, default=730)
+    p.add_argument("--test", type=positive, default=180)
+    p.add_argument("--metric", default="sharpe", choices=("sharpe", "sortino", "cagr"))
+    for name, func, text in (("price", commands.price, "option price and Greeks"), ("iv", commands.implied, "implied volatility of a premium")):
+        p = add(name, func, text)
+        if name == "iv":
+            p.add_argument("--premium", type=float, required=True)
+        p.add_argument("--spot", type=float, required=True)
+        p.add_argument("--strike", type=float, required=True)
+        p.add_argument("--days", type=float, required=True)
+        p.add_argument("--rate", type=float, default=0.0, help="e.g. 0.05")
+        p.add_argument("--type", choices=("call", "put"), default="call")
+        if name == "price":
+            p.add_argument("--vol", type=float, required=True, help="e.g. 0.6")
+    add("surface", commands.surface, "implied volatility surface from option quotes").add_argument("--file", default="demo_options.csv")
+    p = add("pairs", commands.run_pairs, "pairs trading between two markets")
+    p.add_argument("first")
+    p.add_argument("second")
+    p.add_argument("--window", type=positive, default=90)
+    p.add_argument("--entry", type=float, default=2.0)
+    p.add_argument("--exit", type=float, default=0.5)
+    p.add_argument("--stop", type=float, default=4.0)
+    market(p, symbol=False)
+    p = add("var", commands.value_at_risk, "Value at Risk forecasts and their backtest")
+    market(p)
+    p.add_argument("--window", type=positive, default=365)
+    market(add("regimes", commands.run_regimes, "calm and turbulent regimes (hidden Markov model)"))
+    add("skill", skill, "print instructions for AI agents (SKILL.md)")
+    return ap
+
+
+def main(argv=None):
+    a = build_parser().parse_args(argv)
+    as_json = getattr(a, "json", False)
+    directory = getattr(a, "dir", None) or os.environ.get("BACKPROOF_DIR") or "."
+    try:
+        if a.command in NEEDS_NO_WORKSPACE:
+            data, text, code = a.func(a)
+        else:
+            data, text, code = a.func(a, Workspace(directory))
+    except UsageError as e:
+        return fail(str(e), 2, as_json)
+    except KeyboardInterrupt:
+        return fail("interrupted", 130, as_json)
+    except Exception as e:  # most often an error inside a user strategy
+        if os.environ.get("BACKPROOF_DEBUG"):
+            raise
+        return fail(f"{type(e).__name__}: {e} (set BACKPROOF_DEBUG=1 for the traceback)", 3, as_json)
+    print(json.dumps(data, default=str, allow_nan=False) if as_json else text)
+    return code
+
+
+def fail(message, code, as_json):
+    if as_json:
+        print(json.dumps({"error": message}))
+    else:
+        print(f"error: {message}", file=sys.stderr)
+    return code

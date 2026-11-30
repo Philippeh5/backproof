@@ -1,0 +1,254 @@
+"""One function per command: returns (data, markdown text, exit code)."""
+import numpy as np
+import pandas as pd
+
+from backproof import data, engine, optimize, report, strategy, validate
+from backproof.quant import options, pairs, regimes, risk
+from backproof.workspace import UsageError, create
+
+
+def parameters(cls, pairs_):
+    """--param fast=10 --param slow=50, converted to the type of the default value."""
+    out = {}
+    for item in pairs_ or []:
+        key, sep, value = item.partition("=")
+        if not sep or key not in cls.params:
+            raise UsageError(f"--param {item!r}: expected name=value with a name among {', '.join(cls.params) or 'none'}")
+        kind = type(cls.params[key])
+        try:
+            out[key] = value.lower() in ("1", "true", "yes") if kind is bool else kind(value)
+        except (TypeError, ValueError):
+            raise UsageError(f"--param {item!r}: {key} must be {kind.__name__}") from None
+    return out
+
+
+def instance(cls, params):
+    try:
+        return cls(**params)
+    except (ValueError, AssertionError) as e:
+        raise UsageError(f"{cls.__name__}: {e or 'parameters refused'}") from None
+
+
+def prices_of(ws, a):
+    symbol = a.symbol or ws.config["symbol"]
+    return symbol, data.load(ws, symbol, a.start, a.end)
+
+
+def init(a):
+    created = create(a.path)
+    text = (f"User directory ready in {a.path}\n" + "".join(f"- {c}\n" for c in created) +
+            f"\nNext: backproof --dir {a.path} backtest -s SmaCross" if created else f"{a.path} was already complete; nothing changed.")
+    return {"directory": str(a.path), "created": created}, text, 0
+
+
+def show_config(a, ws):
+    import json
+    return ws.config, "```json\n" + json.dumps(ws.config, indent=2) + "\n```", 0
+
+
+def new_strategy(a, ws):
+    path = strategy.new(ws, a.name)
+    return {"file": str(path)}, f"Created {path}\nNext: backproof validate -s {a.name}", 0
+
+
+def list_strategies(a, ws):
+    found, errors = strategy.load_all(ws)
+    rows = [{"name": n, "params": c.params, "grid": c.grid, "doc": (c.__doc__ or "").strip().split("\n")[0]} for n, c in sorted(found.items())]
+    text = report.table(["Strategy", "Parameters", "Description"], [(r["name"], r["params"] or "—", r["doc"]) for r in rows])
+    text += "".join(f"\n\n{file} did not load: {why}" for file, why in errors.items())
+    return {"strategies": rows, "errors": errors}, text, 0
+
+
+def list_data(a, ws):
+    rows = data.listing(ws)
+    return rows, report.table(["Symbol", "Bars", "First", "Last"], [tuple(r.values()) for r in rows]), 0
+
+
+def download_data(a, ws):
+    rows = [data.download(ws, s, a.start) for s in a.symbols]
+    return rows, report.table(["Symbol", "Bars", "First", "Last"], [tuple(r.values()) for r in rows]), 0
+
+
+def download_options(a, ws):
+    out = data.download_options(ws, a.currency)
+    return out, f"{out['quotes']} option quotes written to {out['file']}", 0
+
+
+def backtest(a, ws):
+    cls = strategy.get(ws, a.strategy)
+    params = parameters(cls, a.param)
+    symbol, prices = prices_of(ws, a)
+    costs, periods = validate.costs(ws.config), ws.config["periods_per_year"]
+    result = engine.run(prices, instance(cls, params), **costs)
+    hold = engine.run(prices, validate.Replay([1.0] * len(prices)), **costs)
+    mine, reference = engine.metrics(result.equity, periods), engine.metrics(hold.equity, periods)
+    name = f"backtest_{cls.__name__}_{symbol}"
+    picture = report.lines(ws, name, {cls.__name__: result.equity, "Buy and hold": hold.equity}, f"{symbol}: equity", log=bool((result.equity > 0).all()))
+    out = {"strategy": cls.__name__, "params": {**cls.params, **params}, "symbol": symbol, "start": str(prices.index[0].date()),
+           "end": str(prices.index[-1].date()), "metrics": mine, "trades": result.trades, "fees": result.fees, "buy_and_hold": reference, "plot": picture}
+    text = (f"**{cls.__name__} on {symbol}**, {out['start']} to {out['end']}, fee {ws.config['fee']:.2%} and slippage {ws.config['slippage']:.2%}\n\n"
+            + report.table(report.METRIC_HEADERS, [report.metric_row(cls.__name__, mine, result.trades), report.metric_row("Buy and hold", reference, hold.trades)])
+            + f"\n\nA backtest alone proves little: `backproof validate -s {cls.__name__}`")
+    out["report"] = report.save(ws, name, out, text)
+    return out, text, 0
+
+
+def compare(a, ws):
+    symbol, prices = prices_of(ws, a)
+    rows, curves = [], {}
+    for name in a.strategy:
+        cls = strategy.get(ws, name)
+        result = engine.run(prices, instance(cls, {}), **validate.costs(ws.config))
+        rows.append({"strategy": name, "trades": result.trades, **engine.metrics(result.equity, ws.config["periods_per_year"])})
+        curves[name] = result.equity
+    rows.sort(key=lambda r: r["sharpe"], reverse=True)
+    key = f"compare_{symbol}"
+    out = {"symbol": symbol, "results": rows, "plot": report.lines(ws, key, curves, f"{symbol}: equity", log=all((c > 0).all() for c in curves.values()))}
+    text = f"**{symbol}**\n\n" + report.table(report.METRIC_HEADERS, [report.metric_row(r["strategy"], r, r["trades"]) for r in rows])
+    out["report"] = report.save(ws, key, out, text)
+    return out, text, 0
+
+
+def run_optimize(a, ws):
+    cls = strategy.get(ws, a.strategy)
+    symbol, prices = prices_of(ws, a)
+    out = optimize.optimize(cls, prices, ws.config, a.metric, a.top)
+    out["symbol"] = symbol
+    rows = [(r["params"], f"{r['sharpe']:.2f}", report.percent(r["cagr"]), f"{r['out_of_sample']['sharpe']:.2f}", report.percent(r["out_of_sample"]["cagr"])) for r in out["top"]]
+    text = (f"**{cls.__name__} on {symbol}**: {out['combinations']} combinations ranked by {a.metric} before {out['split']}; the right columns were not used to choose.\n\n"
+            + report.table(["Parameters", "Sharpe (chosen on)", "Per year", "Sharpe (unseen)", "Per year (unseen)"], rows))
+    out["report"] = report.save(ws, f"optimize_{cls.__name__}_{symbol}", out, text)
+    return out, text, 0
+
+
+def run_walk_forward(a, ws):
+    cls = strategy.get(ws, a.strategy)
+    symbol, prices = prices_of(ws, a)
+    out, equity = optimize.walk_forward(cls, prices, ws.config, a.train, a.test, a.metric)
+    out["symbol"] = symbol
+    key = f"walkforward_{cls.__name__}_{symbol}"
+    out["plot"] = report.lines(ws, key, {"Unseen periods, stitched": equity}, f"{cls.__name__} on {symbol}: walk-forward")
+    text = (f"**{cls.__name__} on {symbol}**, parameters re-chosen on {a.train} bars, traded on the next {a.test}\n\n"
+            + report.table(["From", "To", "Parameters", "Sharpe when chosen", "Return afterwards"],
+                           [(w["from"], w["to"], w["params"], f"{w['train_sharpe']:.2f}", report.percent(w["test_return"])) for w in out["windows"]])
+            + "\n\nOnly unseen periods:\n\n" + report.table(report.METRIC_HEADERS, [report.metric_row("Walk-forward", out["unseen"])]))
+    out["report"] = report.save(ws, key, out, text)
+    return out, text, 0
+
+
+def run_validate(a, ws):
+    cls = strategy.get(ws, a.strategy)
+    params = parameters(cls, a.param)
+    instance(cls, params)
+    symbol, prices = prices_of(ws, a)
+    out = validate.validate(cls, prices, ws.config, params)
+    out["symbol"] = symbol
+    mark = {"pass": "PASS", "fail": "FAIL", "warn": "WARN", "skipped": "SKIP"}
+    text = (f"**Validation of {cls.__name__} on {symbol}**, {out['start']} to {out['end']}, parameters {out['params'] or 'none'}\n\n"
+            + report.table(["Check", "Result", "What was found"], [(c["check"], mark[c["status"]], c["summary"]) for c in out["checks"]])
+            + f"\n\n**Verdict: {out['verdict'].upper()}**" + (f" (failed: {', '.join(out['failed'])})" if out["failed"] else "")
+            + "\n\nNot being rejected does not show that the strategy will make money.")
+    out["report"] = report.save(ws, f"validate_{cls.__name__}_{symbol}", out, text)
+    return out, text, 1 if out["failed"] else 0
+
+
+def price(a):
+    if min(a.spot, a.strike, a.days, a.vol) <= 0:
+        raise UsageError("spot, strike, days and vol must be positive")
+    t = a.days / 365
+    exact = float(options.bs_price(a.spot, a.strike, t, a.rate, a.vol, a.type))
+    simulated, error = options.mc_price_control(a.spot, a.strike, t, a.rate, a.vol, a.type)
+    out = {"type": a.type, "black_scholes": exact, "monte_carlo": float(simulated), "monte_carlo_error": float(error),
+           "greeks": options.greeks(a.spot, a.strike, t, a.rate, a.vol, a.type)}
+    text = (f"{a.type}: Black-Scholes {exact:.6g} · Monte Carlo {simulated:.6g} ± {error:.2g}\n\n"
+            + report.table(["Greek", "Value"], [(k, f"{v:.6g}") for k, v in out["greeks"].items()]))
+    return out, text, 0
+
+
+def implied(a):
+    if min(a.spot, a.strike, a.days, a.premium) <= 0:
+        raise UsageError("premium, spot, strike and days must be positive")
+    vol = options.implied_vol(a.premium, a.spot, a.strike, a.days / 365, a.rate, a.type)
+    if vol is None:
+        raise UsageError("no volatility between 1% and 500% gives this premium")
+    return {"implied_vol": float(vol)}, f"Implied volatility: {vol:.2%}", 0
+
+
+def surface(a, ws):
+    path = ws.data / a.file
+    if path.parent != ws.data or not path.is_file():
+        raise UsageError(f"no file {a.file} in {ws.data}: `backproof download-options`")
+    chain = pd.read_csv(path)
+    points = options.smile_points(chain)
+    if not len(points):
+        raise UsageError("no usable out-of-the-money quote in this file")
+    key = f"surface_{path.stem}"
+    days, money, vol, mark = points.T
+    out = {"quotes": len(points), "expiries": len(set(days)), "median_gap_to_exchange_iv": float(np.median(np.abs(vol - mark))),
+           "plot": report.surface(ws, key, points),
+           "points": [{"days": round(float(d), 2), "moneyness": round(float(m), 4), "iv": round(float(v), 2)} for d, m, v, _ in points]}
+    text = (f"{out['quotes']} quotes, {out['expiries']} expiries. Median gap to the exchange's own implied volatility: "
+            f"{out['median_gap_to_exchange_iv']:.2f} points.\n\nPicture: {out['plot']}")
+    out["report"] = report.save(ws, key, out, text)
+    return out, text, 0
+
+
+def run_pairs(a, ws):
+    first, second = data.load(ws, a.first, a.start, a.end).close, data.load(ws, a.second, a.start, a.end).close
+    both = pd.concat([first, second], axis=1, join="inner").dropna()
+    if a.window < 20 or len(both) < a.window + 30:
+        raise UsageError(f"need a window of at least 20 and {a.window + 30} common dates ({len(both)} available)")
+    if not 0 <= a.exit < a.entry < a.stop:
+        raise UsageError("expected 0 <= exit < entry < stop")
+    x, y = both.iloc[:, 0], both.iloc[:, 1]
+    daily, entries, _ = pairs.backtest(x, y, window=a.window, fee=ws.config["fee"] + ws.config["slippage"], entry=a.entry, exit=a.exit, stop=a.stop)
+    equity = ws.config["cash"] * (1 + daily).cumprod()
+    m = engine.metrics(equity, ws.config["periods_per_year"])
+    key = f"pairs_{a.first}_{a.second}"
+    out = {"pair": [a.first, a.second], "window": a.window, "entries": entries, "metrics": m,
+           "plot": report.lines(ws, key, {"Pairs strategy": equity}, f"{a.first} against {a.second}")}
+    text = (report.table(report.METRIC_HEADERS, [report.metric_row(f"{a.first}/{a.second}", m, entries)])
+            + "\n\nBorrowing and funding costs of the short side are not counted. No cointegration test is run.")
+    out["report"] = report.save(ws, key, out, text)
+    return out, text, 0
+
+
+def value_at_risk(a, ws):
+    symbol, prices = prices_of(ws, a)
+    daily = prices.close.pct_change().dropna()
+    if len(daily) < a.window + 100:
+        raise UsageError(f"need at least {a.window + 101} bars")
+    rows = []
+    for level in (0.95, 0.99):
+        for name, forecast in risk.var_forecasts(daily, level, window=a.window).items():
+            r, f = daily.iloc[a.window:], forecast.iloc[a.window:]
+            hits = int((r < f).sum())
+            rows.append({"level": level, "method": name.replace("365", str(a.window)), "next_day": float(forecast.iloc[-1]), "expected": (1 - level) * len(r),
+                         "breaches": hits, "kupiec_p": risk.kupiec(hits, len(r), level)})
+    text = (f"**{symbol}**: one-day Value at Risk, tested on {len(daily) - a.window} days. A method is doubtful when the p-value is below 0.05.\n\n"
+            + report.table(["Level", "Method", "Last forecast", "Expected breaches", "Observed", "Kupiec p-value"],
+                           [(f"{r['level']:.0%}", r["method"], f"{r['next_day']:.2%}", f"{r['expected']:.0f}", r["breaches"], f"{r['kupiec_p']:.3f}") for r in rows]))
+    out = {"symbol": symbol, "results": rows}
+    out["report"] = report.save(ws, f"var_{symbol}", out, text)
+    return out, text, 0
+
+
+def run_regimes(a, ws):
+    symbol, prices = prices_of(ws, a)
+    logs = np.log(prices.close).diff().dropna()
+    cut = validate.split_point(prices, ws.config)
+    train = logs.loc[logs.index < cut]
+    start, trans, mean, std = regimes.fit_hmm(train.to_numpy())
+    calm = pd.Series(regimes.forward(logs.to_numpy(), start, trans, mean, std)[0][:, 0], index=logs.index)
+    stay, periods = regimes.mean_stay(trans), ws.config["periods_per_year"]
+    states = [{"regime": n, "mean_per_year": float(mean[i] * periods), "volatility_per_year": float(std[i] * np.sqrt(periods)),
+               "stay_probability": float(trans[i, i]), "mean_stay_bars": float(stay[i])} for i, n in enumerate(("calm", "turbulent"))]
+    key = f"regimes_{symbol}"
+    out = {"symbol": symbol, "fitted_before": str(cut.date()), "states": states, "turbulent_probability_now": float(1 - calm.iloc[-1]),
+           "plot": report.lines(ws, key, {"Probability of the turbulent regime": 1 - calm}, f"{symbol}: filtered probabilities")}
+    text = (f"**{symbol}**: two states fitted before {cut:%Y-%m-%d}; probabilities use past data only.\n\n"
+            + report.table(["Regime", "Mean per year", "Volatility per year", "Chance of staying", "Mean stay (bars)"],
+                           [(s["regime"], f"{s['mean_per_year']:+.0%}", f"{s['volatility_per_year']:.0%}", f"{s['stay_probability']:.3f}", f"{s['mean_stay_bars']:.0f}") for s in states])
+            + f"\n\nTurbulent regime today: {out['turbulent_probability_now']:.0%}")
+    out["report"] = report.save(ws, key, out, text)
+    return out, text, 0
