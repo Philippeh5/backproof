@@ -43,6 +43,10 @@ def test_no_file_outside_results(site, path):
     {"command": "init", "symbol": "DEMO_A"}, {"command": "backtest", "symbol": "../x", "strategy": "SmaCross"},
     {"command": "backtest", "symbol": "DEMO_A", "strategy": "--help"}, {"command": "compare", "symbol": "DEMO_A", "strategies": []},
     {"command": "ml", "symbol": "DEMO_A", "models": ["x"]}, {"command": "optimize", "symbol": "DEMO_A", "strategy": "SmaCross", "detail": "DEMO_B"},
+    {"command": "backtest", "strategy": "CrossMomentum", "symbol": "DEMO_A"}, {"command": "backtest", "strategy": "CrossMomentum", "symbols": ["DEMO_A"]},
+    {"command": "backtest", "strategy": "CrossMomentum", "symbols": ["DEMO_A", "DEMO_A"]},
+    {"command": "backtest", "strategy": "CrossMomentum", "symbols": ["DEMO_A", "--help"]},
+    {"command": "compare", "strategies": ["CrossMomentum"], "symbol": "DEMO_A"},
 ])
 def test_bad_runs_are_refused(site, body):
     assert call(site + "/api/run", body)[0] == 400
@@ -69,6 +73,7 @@ def test_a_run_produces_a_readable_report(site):
 
 
 @pytest.mark.parametrize("body", [{"command": "overfit", "symbol": "DEMO_A", "strategy": "Momentum"},
+                                  {"command": "backtest", "strategy": "CrossMomentum", "symbols": ["DEMO_A", "DEMO_B"]},
                                   {"command": "ml-cv", "symbol": "DEMO_A", "models": ["ridge"]}], ids=lambda b: b["command"])
 def test_new_checks_run_from_the_page(site, body):
     code, answer = call(site + "/api/run", body)

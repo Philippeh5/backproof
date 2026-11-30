@@ -207,12 +207,16 @@ def clean_returns(equity):
 
 
 def variant_returns(cls, prices, config):
-    """Returns of every allowed combination of the grid, one column each, over the whole data."""
+    """Returns of every allowed combination of the grid, one column each, over the whole data (one table, or several markets)."""
+    if isinstance(prices, dict):
+        from backproof.multi import run
+    else:
+        run = engine.run
     columns, used = [], []
     for params in combinations(cls.grid, cls.params):
         strategy = build(cls, params)
         if strategy is not None:
-            columns.append(clean_returns(engine.run(prices, strategy, **costs(config)).equity))
+            columns.append(clean_returns(run(prices, strategy, **costs(config)).equity))
             used.append(params)
     return np.column_stack(columns) if columns else np.empty((0, 0)), used
 

@@ -46,6 +46,10 @@ class App:
         if kind not in RUNS:
             raise UsageError("unknown command")
         symbols = {d["symbol"] for d in data.listing(self.ws)}
+        listed = self.command("list-strategies")[1].get("strategies", []) if kind not in ("ml", "ml-cv") else []
+        several = {s["name"] for s in listed if s.get("multi")}
+        if body.get("strategy") in several:
+            return self.multi_arguments(kind, body, symbols)
         symbol = body.get("symbol")
         if symbol not in symbols:
             raise UsageError("unknown data file")
@@ -55,8 +59,7 @@ class App:
             if not isinstance(models, list) or not models or any(m not in ml.MODELS for m in models):
                 raise UsageError("choose at least one model")
             return args + ["--models", *models]
-        listed = self.command("list-strategies")[1].get("strategies", [])
-        known = {s["name"] for s in listed if not s.get("multi")}  # several markets: command line only for now
+        known = {s["name"] for s in listed if s["name"] not in several}  # `compare` takes one-market strategies only
         chosen = body.get("strategies") if kind == "compare" else [body.get("strategy")]
         if not isinstance(chosen, list) or not chosen or any(s not in known for s in chosen):
             raise UsageError("unknown strategy")
@@ -66,6 +69,17 @@ class App:
                 raise UsageError("unknown detail file")
             args += ["--detail", body["detail"]]
         return args
+
+    def multi_arguments(self, kind, body, symbols):
+        if kind not in ("backtest", "validate", "optimize", "walk-forward", "overfit"):
+            raise UsageError(f"{kind} does not run strategies on several markets")
+        chosen = body.get("symbols")
+        if (not isinstance(chosen, list) or len(chosen) < 2 or len(set(map(str, chosen))) != len(chosen)
+                or any(s not in symbols for s in chosen)):
+            raise UsageError("choose at least two different data files")
+        if body.get("detail"):
+            raise UsageError("finer data is not used on several markets")
+        return [kind, "-s", body["strategy"], "--symbols", *chosen]
 
     def start(self, body):
         args = self.arguments(body)

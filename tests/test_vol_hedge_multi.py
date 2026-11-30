@@ -192,3 +192,28 @@ def test_unknown_market_in_an_answer_is_explained(ws):
 
     with pytest.raises(Exception, match="unknown markets"):
         multi.run(frames(ws), Typo())
+
+
+# ---------- parameter search on several markets ----------
+def test_multi_search_never_looks_after_the_split(ws):
+    from backproof import optimize, validate
+    cls, base = strategy.get(ws, "CrossMomentum"), frames(ws)
+    cut = validate.split_point(base["DEMO_A"], ws.config)
+    changed = {s: f.copy() for s, f in base.items()}
+    for s in changed:
+        changed[s].loc[cut:, ["open", "high", "low", "close"]] *= np.linspace(1, 0.4 if s == "DEMO_C" else 1.8, len(changed[s].loc[cut:]))[:, None]
+    a, b = optimize.optimize(cls, base, ws.config), optimize.optimize(cls, changed, ws.config)
+    assert a["combinations"] == 6 and [r["params"] for r in a["top"]] == [r["params"] for r in b["top"]]
+    assert a["top"][0]["out_of_sample"] != b["top"][0]["out_of_sample"]
+
+
+def test_multi_walk_forward_choices_use_only_the_past(ws):
+    from backproof import optimize
+    cls, base = strategy.get(ws, "CrossMomentum"), frames(ws)
+    changed = {s: f.copy() for s, f in base.items()}
+    changed["DEMO_B"].iloc[1500:, :4] *= 3
+    a, b = optimize.walk_forward(cls, base, ws.config)[0], optimize.walk_forward(cls, changed, ws.config)[0]
+    day = str(base["DEMO_A"].index[1500].date())
+    kept = [i for i, w in enumerate(a["windows"]) if w["to"] < day]
+    assert kept and all(a["windows"][i] == b["windows"][i] for i in kept)
+    assert a["windows"] != b["windows"]

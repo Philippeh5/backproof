@@ -1,10 +1,11 @@
 """Every Python example in the documentation must run."""
 import re
+import shlex
 from pathlib import Path
 
 import pytest
 
-from backproof import data, multi, strategy, validate
+from backproof import cli, data, multi, strategy, validate
 
 ROOT = Path(__file__).resolve().parent.parent
 BLOCKS = [(path.name, i, code) for path in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
@@ -33,3 +34,32 @@ def test_example_runs(ws, quick, source, number, code):
                 assert validate.validate(cls, data.load(ws, "DEMO_A"), quick)["checks"][0]["status"] == "pass"
     finally:
         path.unlink()
+
+
+def commands():
+    """Every `backproof …` command shown in a shell block or between backticks."""
+    found = []
+    for path in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md")), ROOT / "src/backproof/templates/SKILL.md"]:
+        text = path.read_text(encoding="utf-8")
+        blocks = re.findall(r"```(?:bash|sh)\n(.*?)```", text, re.S)
+        lines = [line for block in blocks for line in block.splitlines()]
+        inline = re.findall(r"`(backproof [^`\n]+)`", re.sub(r"```.*?```", "", text, flags=re.S))
+        lines += [c for c in inline if len(c.split()) > 2]  # "`backproof validate`" alone only names a command
+        for line in lines:
+            for part in line.split("&&"):
+                part = part.split(" #")[0].strip()
+                if part.startswith("backproof ") and not re.search(r"COMMAND|--help|…|\.\.\.", part):
+                    found.append((path.name, part))
+    return found
+
+
+COMMANDS = commands()
+
+
+def test_the_documentation_shows_commands():
+    assert len(COMMANDS) > 15, COMMANDS
+
+
+@pytest.mark.parametrize("source,command", COMMANDS, ids=[f"{s}: {c}"[:80] for s, c in COMMANDS])
+def test_documented_command_is_accepted_by_the_parser(source, command):
+    cli.build_parser().parse_args(shlex.split(command)[1:])

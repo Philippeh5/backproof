@@ -34,5 +34,6 @@ by `validate`.
 
 Subclass `backproof.multi.MultiStrategy` and write `on_bars(date, bars)`. Only dates present in every chosen market are used.
 Return `{symbol: share}`; missing markets mean 0, negative shares are short, and the sizes are scaled to at most 1 in total.
-Orders are sent when the answer changes. `grid` is used by `validate` (deflated Sharpe ratio, overfitting). `stop_loss` and
+Orders are sent when the answer changes. `grid` is used by `validate`, `optimize`, `walk-forward` and `overfit`, all of
+which accept `--symbols`. `stop_loss` and
 `take_profit` are refused, and `on_bar` is not used.

@@ -39,13 +39,24 @@ def prices_of(ws, a):
 
 def single(cls):
     if cls.multi:
-        raise UsageError(f"{cls.__name__} trades several markets: only `backtest` and `validate` run it, with --symbols A B C")
+        raise UsageError(f"{cls.__name__} trades several markets: this command takes one market")
     return cls
+
+
+def market_data(ws, a, cls):
+    """(name, label, data) for one market or several, according to the strategy."""
+    if a.symbols or cls.multi:
+        frames = frames_of(ws, a, cls)
+        return "_".join(a.symbols)[:60], ", ".join(a.symbols), frames
+    symbol, prices = prices_of(ws, a)
+    return symbol, symbol, prices
 
 
 def frames_of(ws, a, cls):
     if not cls.multi:
         raise UsageError(f"{cls.__name__} trades one market: use --symbol")
+    if not a.symbols:
+        raise UsageError(f"{cls.__name__} trades several markets: pass --symbols A B C")
     if a.symbol or getattr(a, "detail", None):
         raise UsageError("--symbols cannot be combined with --symbol or --detail")
     if len(set(a.symbols)) != len(a.symbols) or len(a.symbols) < 2:
@@ -162,25 +173,25 @@ def compare(a, ws):
 
 
 def run_optimize(a, ws):
-    cls = single(strategy.get(ws, a.strategy))
-    symbol, prices = prices_of(ws, a)
+    cls = strategy.get(ws, a.strategy)
+    symbol, label, prices = market_data(ws, a, cls)
     out = optimize.optimize(cls, prices, ws.config, a.metric, a.top)
     out["symbol"] = symbol
     rows = [(r["params"], f"{r['sharpe']:.2f}", report.percent(r["cagr"]), f"{r['out_of_sample']['sharpe']:.2f}", report.percent(r["out_of_sample"]["cagr"])) for r in out["top"]]
-    text = (f"**{cls.__name__} on {symbol}**: {out['combinations']} combinations ranked by {a.metric} before {out['split']}; the right columns were not used to choose.\n\n"
+    text = (f"**{cls.__name__} on {label}**: {out['combinations']} combinations ranked by {a.metric} before {out['split']}; the right columns were not used to choose.\n\n"
             + report.table(["Parameters", "Sharpe (chosen on)", "Per year", "Sharpe (unseen)", "Per year (unseen)"], rows))
     out["report"] = report.save(ws, f"optimize_{cls.__name__}_{symbol}", out, text)
     return out, text, 0
 
 
 def run_walk_forward(a, ws):
-    cls = single(strategy.get(ws, a.strategy))
-    symbol, prices = prices_of(ws, a)
+    cls = strategy.get(ws, a.strategy)
+    symbol, label, prices = market_data(ws, a, cls)
     out, equity = optimize.walk_forward(cls, prices, ws.config, a.train, a.test, a.metric)
     out["symbol"] = symbol
     key = f"walkforward_{cls.__name__}_{symbol}"
-    out["plot"] = report.lines(ws, key, {"Unseen periods, stitched": equity}, f"{cls.__name__} on {symbol}: walk-forward")
-    text = (f"**{cls.__name__} on {symbol}**, parameters re-chosen on {a.train} bars, traded on the next {a.test}\n\n"
+    out["plot"] = report.lines(ws, key, {"Unseen periods, stitched": equity}, f"{cls.__name__} on {label}: walk-forward")
+    text = (f"**{cls.__name__} on {label}**, parameters re-chosen on {a.train} bars, traded on the next {a.test}\n\n"
             + report.table(["From", "To", "Parameters", "Sharpe when chosen", "Return afterwards"],
                            [(w["from"], w["to"], w["params"], f"{w['train_sharpe']:.2f}", report.percent(w["test_return"])) for w in out["windows"]])
             + "\n\nOnly unseen periods:\n\n" + report.table(report.METRIC_HEADERS, [report.metric_row("Walk-forward", out["unseen"])]))
@@ -411,16 +422,16 @@ def run_portfolio(a, ws):
 
 
 def run_overfit(a, ws):
-    cls = single(strategy.get(ws, a.strategy))
-    symbol, prices = prices_of(ws, a)
+    cls = strategy.get(ws, a.strategy)
+    symbol, label, prices = market_data(ws, a, cls)
     returns, used = validate.variant_returns(cls, prices, ws.config)
     try:
         found = overfit.pbo(returns, a.blocks)
     except ValueError as e:
         raise UsageError(str(e)) from None
-    year = np.sqrt(validate.periods_of(prices, ws.config))
+    year = np.sqrt(validate.periods_of(optimize.clock(prices), ws.config))
     out = {"strategy": cls.__name__, "symbol": symbol, "variants": len(used), **found}
-    text = (f"**{cls.__name__} on {symbol}**: {len(used)} variants, {a.blocks} blocks, {found['splits']} splits\n\n"
+    text = (f"**{cls.__name__} on {label}**: {len(used)} variants, {a.blocks} blocks, {found['splits']} splits\n\n"
             + report.table(["Probability of overfitting", "Sharpe of the chosen variant, seen", "Same, unseen", "Splits where it then loses"],
                            [(f"{found['pbo']:.0%}", f"{found['chosen_sharpe_seen'] * year:.2f}", f"{found['chosen_sharpe_unseen'] * year:.2f}",
                              f"{found['share_unseen_loss']:.0%}")])

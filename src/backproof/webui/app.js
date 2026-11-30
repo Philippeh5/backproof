@@ -37,22 +37,32 @@ function field(label, id, options, multiple = false, selected = []) {
     options.map(([v, t]) => el("option", { value: v, selected: selected.includes(v) }, t))));
 }
 function buildForm(keep = {}) {
-  const command = keep.command || "validate", names = overview.strategies.filter(s => !s.multi).map(s => [s.name, s.name]);
+  const command = keep.command || "validate";
+  const multiOk = ["validate", "backtest", "optimize", "walk-forward", "overfit"].includes(command);
+  const names = overview.strategies.filter(s => multiOk || !s.multi).map(s => [s.name, s.multi ? `${s.name} (several markets)` : s.name]);
+  const picked = names.some(n => n[0] === keep.strategy) ? keep.strategy : "SmaCross";
+  const several = multiOk && overview.strategies.some(s => s.name === picked && s.multi);
   const symbols = overview.data.map(d => [d.symbol, `${d.symbol} (${d.rows} bars)`]);
   const parts = [field("Command", "command", COMMANDS, false, [command])];
   if (command === "ml" || command === "ml-cv") parts.push(field("Models", "models", overview.models.map(m => [m, m]), true, ["ridge", "logistic"]));
   else if (command === "compare") parts.push(field("Strategies", "strategies", names, true, names.slice(0, 2).map(n => n[0])));
-  else parts.push(field("Strategy", "strategy", names, false, [keep.strategy || "SmaCross"]));
-  parts.push(field("Data", "symbol", symbols, false, [keep.symbol || overview.default_symbol]));
-  if (command === "validate" || command === "backtest") parts.push(field("Finer data (optional)", "detail", [["", "none"], ...symbols], false, [keep.detail || ""]));
+  else parts.push(field("Strategy", "strategy", names, false, [picked]));
+  if (several) parts.push(field("Markets (choose at least two)", "symbols", symbols, true, symbols.filter(s => /^DEMO_/.test(s[0])).map(s => s[0])));
+  else parts.push(field("Data", "symbol", symbols, false, [keep.symbol || overview.default_symbol]));
+  if (!several && (command === "validate" || command === "backtest")) parts.push(field("Finer data (optional)", "detail", [["", "none"], ...symbols], false, [keep.detail || ""]));
   parts.push(el("button", { class: "main", type: "submit" }, "Run"));
   $("#form").replaceChildren(...parts);
-  $("#command").addEventListener("change", () => buildForm({ command: $("#command").value, symbol: $("#symbol").value }));
+  const again = () => buildForm({ command: $("#command").value, symbol: $("#symbol") ? $("#symbol").value : undefined,
+    strategy: $("#strategy") ? $("#strategy").value : undefined });
+  $("#command").addEventListener("change", again);
+  if ($("#strategy")) $("#strategy").addEventListener("change", again);
 }
 const chosen = id => [...$("#" + id).selectedOptions].map(o => o.value);
 $("#form").addEventListener("submit", async e => {
   e.preventDefault();
-  const body = { command: $("#command").value, symbol: $("#symbol").value };
+  const body = { command: $("#command").value };
+  if ($("#symbol")) body.symbol = $("#symbol").value;
+  if ($("#symbols")) body.symbols = chosen("symbols");
   if ($("#strategy")) body.strategy = $("#strategy").value;
   if ($("#strategies")) body.strategies = chosen("strategies");
   if ($("#models")) body.models = chosen("models");

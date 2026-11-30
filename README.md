@@ -1,5 +1,7 @@
 # backproof
 
+[![tests](https://github.com/Philippeh5/backproof/actions/workflows/tests.yml/badge.svg)](https://github.com/Philippeh5/backproof/actions/workflows/tests.yml)
+
 **Backtest a trading strategy in the terminal, then try hard to prove the result wrong.**
 
 Most backtests look good. `backproof validate` looks for the usual reasons why: a peek at future data, costs, luck, a parameter
@@ -127,34 +129,29 @@ class HalfAndHalf(MultiStrategy):
         return {symbol: 0.5 for symbol in bars}    # scaled down if the sizes add up to more than 1
 ```
 
-`backproof backtest -s CrossMomentum --symbols DEMO_A DEMO_B DEMO_C`, and the same with `validate`, which applies the same battery
-(seven checks apply without stops, perturbing each market independently, and counting the `grid` for the deflated Sharpe ratio and overfitting). On the demo data, which was generated with slowly drifting trends that a momentum rule
-can pick up, so the very large figure below says nothing about real markets:
+`backproof backtest -s CrossMomentum --symbols DEMO_A DEMO_B DEMO_C` runs the shipped example, and `validate`, `optimize`,
+`walk-forward` and `overfit` accept `--symbols` too. `validate` applies the same battery (seven checks apply without stops,
+perturbing each market independently). On real daily prices downloaded from Binance, the example is rejected:
 
-**CrossMomentum on DEMO_A, DEMO_B, DEMO_C**, 2019-01-01 to 2025-11-04
+```bash
+backproof download-data BTCUSDT ETHUSDT SOLUSDT
+backproof validate -s CrossMomentum --symbols BTCUSDT ETHUSDT SOLUSDT --start 2022-01-01
+```
 
-|  | Total return | Per year | Sharpe | Sortino | Max drawdown | Trades |
-|---|---|---|---|---|---|---|
-| CrossMomentum | +5128.0% | +78.3% | 1.33 | 2.07 | -47% | 62 |
-| Equal weights, held | +281.7% | +21.6% | 0.67 | 0.99 | -45% | 3 |
-
-And the same strategy under `validate`. Nothing rejects it on this made-up data, but note the warning: which parameters you
-pick tells little.
-
-**Validation of CrossMomentum on DEMO_A, DEMO_B, DEMO_C**, 2019-01-01 to 2025-11-04, parameters {'lookback': 60, 'every': 20}
+**Validation of CrossMomentum on BTCUSDT, ETHUSDT, SOLUSDT**, 2022-01-01 to 2026-11-29, parameters {'lookback': 60, 'every': 20}
 
 | Check | Result | What was found |
 |---|---|---|
 | causality | PASS | decisions never depended on later data |
-| costs | PASS | +5128.0% as configured, +4663.7% with doubled costs |
+| costs | FAIL | -44.1% as configured, -48.9% with doubled costs |
 | fill_detail | N/A | stops and targets are not supported on several markets |
-| random_timing | PASS | 0.3% of random timings do as well (Sharpe 1.33, random median 0.11) |
-| perturbed_prices | PASS | Sharpe stays positive on 100% of 200 noisy histories (median 1.23) |
-| out_of_sample | PASS | from 2023-10-17: Sharpe 0.91 against 0.32 for equal weights held |
-| deflated_sharpe | PASS | 99.3% probability of beating what luck gives over 6 combination(s), before 2023-10-17 |
-| overfitting | WARN | the variant chosen on half the data ranks in the lower half of the other in 77% of 924 splits, and loses money there in 1% (6 variants): picking one tells little, but the choice rarely loses, as when variants perform alike |
+| random_timing | FAIL | 47.8% of random timings do as well (Sharpe 0.10, random median 0.07) |
+| perturbed_prices | FAIL | Sharpe stays positive on 78% of 200 noisy histories (median 0.16) |
+| out_of_sample | FAIL | from 2025-06-09: Sharpe -0.33 against -0.49 for equal weights held |
+| deflated_sharpe | FAIL | 33.0% probability of beating what luck gives over 6 combination(s), before 2025-06-09 |
+| overfitting | WARN | the variant chosen on half the data ranks in the lower half of the other in 30% of 924 splits, and loses money there in 22% (6 variants) |
 
-**Verdict: NOT REJECTED**
+**Verdict: REJECTED** (failed: costs, random_timing, perturbed_prices, out_of_sample, deflated_sharpe)
 
 ## Volatility and hedging
 
@@ -220,14 +217,14 @@ plus a few quantitative tools. It shares no code with Freqtrade.
 - Fills inside a bar are only as good as the finest data given; no order book.
 - Ratios are annualised by counting the bars per year in your dates (about 365 for crypto, 261 for weekdays without holidays,
   the real count for session data). A user directory created before 0.5 contains `"periods_per_year": 365`: set it to `"auto"`.
-- Strategies on several markets have no parameter search command, no stops and no web page entry yet.
+- Strategies on several markets have no stops, and `compare` and `ml` take one market at a time.
 - Short positions pay no borrowing or funding cost.
 - Constant fee and slippage, no market impact.
 - Data you download comes from the providers' public interfaces and is subject to their terms.
 
 ## Roadmap
 
-Not built yet: parameter search for several markets, other volatility models (GJR, Student-t), Johansen cointegration, custom
+Not built yet: stops on several markets, other volatility models (GJR, Student-t), Johansen cointegration, custom
 machine learning features.
 
 ## Development
@@ -236,6 +233,6 @@ machine learning features.
 pip install -e ".[dev]" && python -m pytest
 ```
 
-Tested on Linux with Python 3.10 and 3.12. The CI workflow also targets macOS and Windows.
+Every release is tested on Linux, macOS and Windows with Python 3.10 and 3.13.
 
 Research software, not investment advice. MIT licence.

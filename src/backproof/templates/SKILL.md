@@ -23,7 +23,7 @@ Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says whic
 | Models | `backproof ml --models ridge logistic` (walk-forward, purged); a p-value above 5% means no timing skill shown |
 | Choice among variants | `overfit -s X` (probability of overfitting; 50% or more means the choice is worthless) |
 | Model stability | `ml-cv` (purged cross-validation; not a trading simulation) |
-| Several markets | `backtest -s X --symbols A B C`, `validate` the same (seven checks apply, `fill_detail` is n/a; no stops, no `optimize`) |
+| Several markets | `backtest -s X --symbols A B C`, `validate` (seven checks apply, `fill_detail` is n/a), `optimize`, `walk-forward`, `overfit` the same; no stops |
 | Tools | `price`, `iv`, `surface`, `hedge`, `garch`, `pairs A B`, `cointegration A B`, `portfolio A B C`, `var`, `regimes` |
 | Web page | `backproof web` (this machine only; do not start it unless asked) |
 

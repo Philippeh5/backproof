@@ -15,7 +15,8 @@ for cmd in "show-config" "list-strategies" "list-data" "backtest -s SmaCross" "c
   "walk-forward -s Momentum" "price --spot 100 --strike 100 --days 30 --vol 0.5" "iv --premium 8 --spot 100 --strike 100 --days 365" \
   "surface" "pairs DEMO_B DEMO_A" "var" "regimes" "skill" "new-strategy MyIdea" "ml --models ridge logistic" "backtest -s DipBuyer" "overfit -s Momentum --blocks 8" "ml-cv --models ridge" \
   "cointegration DEMO_A DEMO_B" "portfolio DEMO_A DEMO_B DEMO_C" "garch" "hedge --scenarios 500" \
-  "backtest -s CrossMomentum --symbols DEMO_A DEMO_B DEMO_C"; do
+  "backtest -s CrossMomentum --symbols DEMO_A DEMO_B DEMO_C" "optimize -s CrossMomentum --symbols DEMO_A DEMO_B" \
+  "walk-forward -s CrossMomentum --symbols DEMO_A DEMO_B" "overfit -s CrossMomentum --symbols DEMO_A DEMO_B --blocks 8"; do
   bp --dir work $cmd --json | python3 -c 'import json,sys; json.load(sys.stdin)' || { echo "FAILED: $cmd"; exit 1; }
 done
 code=0; bp --dir work validate -s MyIdea --json >/dev/null || code=$?
