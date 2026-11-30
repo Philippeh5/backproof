@@ -14,7 +14,7 @@ DEFAULTS = {
     "periods_per_year": 365,
     "seed": 0,
     "validate": {"split": 0.7, "random_runs": 300, "perturbations": 200, "noise": 0.25, "cut_points": 8,
-                 "max_p_value": 0.05, "min_positive_perturbations": 0.8, "min_deflated_sharpe": 0.95},
+                 "max_p_value": 0.05, "blocks": 12, "max_overfit_probability": 0.5, "min_positive_perturbations": 0.8, "min_deflated_sharpe": 0.95},
 }
 
 

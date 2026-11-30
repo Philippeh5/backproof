@@ -2,8 +2,8 @@
 import numpy as np
 import pandas as pd
 
-from backproof import data, engine, ml, optimize, report, strategy, validate
-from backproof.quant import options, pairs, regimes, risk
+from backproof import data, engine, ml, mlcv, optimize, report, strategy, validate
+from backproof.quant import cointegration, options, overfit, pairs, portfolio, regimes, risk
 from backproof.workspace import UsageError, create
 
 
@@ -213,10 +213,14 @@ def run_pairs(a, ws):
     equity = ws.config["cash"] * (1 + daily).cumprod()
     m = engine.metrics(equity, validate.periods_of(both, ws.config))
     key = f"pairs_{a.first}_{a.second}"
-    out = {"pair": [a.first, a.second], "window": a.window, "entries": entries, "metrics": m,
+    tie = cointegration.engle_granger(x, y) if len(x) >= 60 else None
+    out = {"pair": [a.first, a.second], "window": a.window, "entries": entries, "metrics": m, "cointegration": tie,
            "plot": report.lines(ws, key, {"Pairs strategy": equity}, f"{a.first} against {a.second}")}
     text = (report.table(report.METRIC_HEADERS, [report.metric_row(f"{a.first}/{a.second}", m, entries)])
-            + "\n\nBorrowing and funding costs of the short side are not counted. No cointegration test is run.")
+            + (f"\n\nCointegration over the whole period: statistic {tie['statistic']:.2f} against {tie['critical']['5%']:.2f} at 5%: "
+               + ("the two series are tied together." if tie["cointegrated_at_5%"] else "no evidence that the gap tends to close.") if tie else "")
+            + "\n\nBorrowing and funding costs of the short side are not counted. The test above looks at the whole period, which the "
+            "strategy could not have known in advance.")
     out["report"] = report.save(ws, key, out, text)
     return out, text, 0
 
@@ -301,3 +305,90 @@ def run_web(a, ws):
     finally:
         httpd.server_close()
     return {"url": url}, "stopped", 0
+
+
+def common_closes(ws, a, symbols):
+    if len(set(symbols)) != len(symbols):
+        raise UsageError("each market once")
+    both = pd.concat([data.load(ws, s, a.start, a.end).close.rename(s) for s in symbols], axis=1, join="inner").dropna()
+    if len(both) < 60:
+        raise UsageError(f"only {len(both)} common dates: 60 are needed")
+    return both
+
+
+def run_cointegration(a, ws):
+    both = common_closes(ws, a, [a.first, a.second])
+    try:
+        out = {"pair": [a.first, a.second], **cointegration.engle_granger(both[a.first], both[a.second])}
+    except ValueError as e:
+        raise UsageError(str(e)) from None
+    half = f"{out['half_life_bars']:.0f} bars" if out["half_life_bars"] else "none (the gap does not pull back)"
+    text = (f"**log({a.first}) against log({a.second})**, {out['observations']} common bars, hedge ratio {out['hedge_ratio']:.3f}\n\n"
+            + report.table(["Statistic", "1%", "5%", "10%", "Lags", "Half-life of the gap"],
+                           [(f"{out['statistic']:.2f}", *(f"{out['critical'][k]:.2f}" for k in ("1%", "5%", "10%")), out["lags"], half)])
+            + "\n\n" + ("Cointegrated at 5%: the statistic is below the critical value." if out["cointegrated_at_5%"]
+                         else "No evidence of cointegration at 5%.")
+            + " The result depends on which series is on the left and on the period; testing many pairs will find some by luck.")
+    out["report"] = report.save(ws, f"cointegration_{a.first}_{a.second}", out, text)
+    return out, text, 0
+
+
+def run_portfolio(a, ws):
+    if len(a.symbols) < 2:
+        raise UsageError("a portfolio needs at least two markets")
+    closes = common_closes(ws, a, a.symbols)
+    if a.window < max(20, 2 * len(a.symbols)) or len(closes) < a.window + 60:
+        raise UsageError(f"need a window of at least {max(20, 2 * len(a.symbols))} and {a.window + 60} common dates")
+    rows, curves, history = [], {}, {}
+    methods = list(dict.fromkeys(["equal", *a.methods]))
+    for method in methods:
+        try:
+            daily, steps = portfolio.backtest(closes, method, a.window, a.rebalance, ws.config["fee"] + ws.config["slippage"])
+        except ValueError as e:
+            raise UsageError(str(e)) from None
+        equity = ws.config["cash"] * (1 + daily).cumprod()
+        rows.append({"method": method, **engine.metrics(equity, validate.periods_of(closes, ws.config)), "last_weights": steps[-1]["weights"]})
+        curves[method], history[method] = equity, steps
+    key = "portfolio_" + "_".join(a.symbols)[:60]
+    out = {"symbols": a.symbols, "window": a.window, "rebalance": a.rebalance, "results": rows,
+           "plot": report.lines(ws, key, curves, "Portfolios", log=all((c > 0).all() for c in curves.values()))}
+    text = (f"**{', '.join(a.symbols)}**: weights from the previous {a.window} bars, every {a.rebalance} bars, long only, costs on every trade\n\n"
+            + report.table(["Method", "Total return", "Per year", "Volatility", "Sharpe", "Max drawdown", "Last weights"],
+                           [(r["method"], report.percent(r["return"]), report.percent(r["cagr"]), f"{r['volatility']:.0%}", f"{r['sharpe']:.2f}",
+                             f"{r['max_drawdown']:.0%}", ", ".join(f"{k} {v:.0%}" for k, v in r["last_weights"].items())) for r in rows])
+            + "\n\nEqual weights are the reference: a method that does not beat them after costs has not earned its complexity.")
+    out["report"] = report.save(ws, key, out, text)
+    return out, text, 0
+
+
+def run_overfit(a, ws):
+    cls = strategy.get(ws, a.strategy)
+    symbol, prices = prices_of(ws, a)
+    returns, used = validate.variant_returns(cls, prices, ws.config)
+    try:
+        found = overfit.pbo(returns, a.blocks)
+    except ValueError as e:
+        raise UsageError(str(e)) from None
+    year = np.sqrt(validate.periods_of(prices, ws.config))
+    out = {"strategy": cls.__name__, "symbol": symbol, "variants": len(used), **found}
+    text = (f"**{cls.__name__} on {symbol}**: {len(used)} variants, {a.blocks} blocks, {found['splits']} splits\n\n"
+            + report.table(["Probability of overfitting", "Sharpe of the chosen variant, seen", "Same, unseen", "Splits where it then loses"],
+                           [(f"{found['pbo']:.0%}", f"{found['chosen_sharpe_seen'] * year:.2f}", f"{found['chosen_sharpe_unseen'] * year:.2f}",
+                             f"{found['share_unseen_loss']:.0%}")])
+            + "\n\nNear 50% or above, picking the best variant tells nothing about the data it was not picked on.")
+    out["report"] = report.save(ws, f"overfit_{cls.__name__}_{symbol}", out, text)
+    return out, text, 0
+
+
+def run_ml_cv(a, ws):
+    symbol, prices = prices_of(ws, a)
+    rows = [mlcv.evaluate(prices, m, ws.config, a.horizon, a.groups, a.test_groups, a.embargo, a.threshold, a.short) for m in a.models]
+    out = {"symbol": symbol, "horizon": a.horizon, "groups": a.groups, "test_groups": a.test_groups, "embargo": a.embargo, "results": rows}
+    text = (f"**{symbol}**: {a.groups} groups, {a.test_groups} held out at a time, purged, embargo {a.embargo} bars, target {a.horizon} bars ahead\n\n"
+            + report.table(["Model", "Splits", "Histories", "Sharpe: worst", "median", "best", "Histories losing"],
+                           [(r["model"], r["splits"], r["paths"], f"{r['sharpe_worst']:.2f}", f"{r['sharpe_median']:.2f}", f"{r['sharpe_best']:.2f}",
+                             f"{r['share_of_paths_losing']:.0%}") for r in rows])
+            + "\n\nTraining here may use bars that come after a test group, so this measures stability, not what trading would have earned: "
+            "use `ml` for that.")
+    out["report"] = report.save(ws, f"mlcv_{symbol}", out, text)
+    return out, text, 0

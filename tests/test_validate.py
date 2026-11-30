@@ -81,6 +81,35 @@ def test_a_real_effect_survives(quick):
     assert status(report)["perturbed_prices"] == "pass" and status(report)["out_of_sample"] != "fail", report
 
 
+class NoiseGrid(SeededCoin):
+    """Twenty variants with no skill at all: choosing among them must not look sound."""
+
+    params = {"seed": 0}
+    grid = {"seed": list(range(20))}
+
+    def setup(self):
+        self.rng = np.random.default_rng(self.p["seed"])
+
+
+class TrendGrid(Trend):
+    grid = {"back": [3, 40, 120, 250]}
+
+
+def test_choosing_among_noise_is_not_passed_as_sound(quick):
+    results = [validate.overfitting(NoiseGrid, trending(seed), quick) for seed in range(5)]
+    assert all(0 <= r["pbo"] <= 1 for r in results)
+    assert np.mean([r["pbo"] for r in results]) > 0.25, [r["pbo"] for r in results]
+    assert sum(r["status"] == "pass" for r in results) <= 2, [r["status"] for r in results]
+
+
+def test_a_choice_that_holds_up_passes_and_a_failing_one_rejects(quick):
+    found = validate.overfitting(TrendGrid, trending(), quick)
+    assert found["status"] == "pass" and found["pbo"] < 0.25, found
+    strict = {**quick, "validate": {**quick["validate"], "max_overfit_probability": 0.0}}
+    report = validate.validate(TrendGrid, trending(), strict)
+    assert "overfitting" in report["failed"] and report["verdict"] == "rejected"
+
+
 def test_same_seed_same_report(quick):
     assert validate.validate(Trend, trending(), quick) == validate.validate(Trend, trending(), quick)
 

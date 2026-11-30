@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from backproof import engine
-from backproof.quant import stats
+from backproof.quant import overfit, stats
 from backproof.strategy import Strategy
 from backproof.workspace import UsageError
 
@@ -197,6 +197,33 @@ def deflated(cls, params, prices, config):
                  probability=probability, luck_sharpe=float(bar * np.sqrt(periods)), trials=len(trials))
 
 
+def variant_returns(cls, prices, config):
+    """Returns of every allowed combination of the grid, one column each, over the whole data."""
+    columns, used = [], []
+    for params in combinations(cls.grid, cls.params):
+        strategy = build(cls, params)
+        if strategy is not None:
+            equity = engine.run(prices, strategy, **costs(config)).equity
+            columns.append(equity.pct_change().fillna(0).replace([np.inf, -np.inf], 0).to_numpy()[1:])
+            used.append(params)
+    return np.column_stack(columns) if columns else np.empty((0, 0)), used
+
+
+def overfitting(cls, prices, config):
+    """Does choosing the best variant on part of the data tell anything about the rest?"""
+    if not cls.grid:
+        return check("overfitting", "warn", "no grid declared: the probability of overfitting cannot be measured")
+    returns, used = variant_returns(cls, prices, config)
+    blocks = config["validate"]["blocks"]
+    if len(used) < 2 or len(returns) < blocks * 10:
+        return check("overfitting", "warn", "not enough variants or data to measure the probability of overfitting")
+    found = overfit.pbo(returns, blocks)
+    limit = config["validate"]["max_overfit_probability"]
+    status = "fail" if found["pbo"] >= limit else "warn" if found["pbo"] >= limit / 2 else "pass"
+    return check("overfitting", status, f"the variant chosen on half the data ranks in the lower half of the other in {found['pbo']:.0%} "
+                 f"of {found['splits']} splits ({len(used)} variants)", **found)
+
+
 def validate(cls, prices, config, params=None, detail=None):
     params = {**cls.params, **(params or {})}
     rng = np.random.default_rng(config["seed"])
@@ -205,12 +232,12 @@ def validate(cls, prices, config, params=None, detail=None):
     checks = [causality(cls, params, prices, config, rng)]
     if checks[0]["status"] == "fail":
         checks += [check(n, "skipped", "figures are meaningless while the strategy fails the causality check")
-                   for n in ("costs", "fill_detail", "random_timing", "perturbed_prices", "out_of_sample", "deflated_sharpe")]
+                   for n in ("costs", "fill_detail", "random_timing", "perturbed_prices", "out_of_sample", "deflated_sharpe", "overfitting")]
     else:
         checks += [cost_stress(cls, params, prices, config, detail), fill_detail(cls, params, prices, config, detail),
                    random_control(cls, params, prices, config, rng, detail),
                    perturbation(cls, params, prices, config, rng), out_of_sample(cls, params, prices, config),
-                   deflated(cls, params, prices, config)]
+                   deflated(cls, params, prices, config), overfitting(cls, prices, config)]
     failed = [c["check"] for c in checks if c["status"] == "fail"]
     return {"strategy": cls.__name__, "params": params, "start": str(prices.index[0].date()), "end": str(prices.index[-1].date()),
             "verdict": "rejected" if failed else "not rejected", "failed": failed, "checks": checks}

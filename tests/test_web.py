@@ -66,3 +66,17 @@ def test_a_run_produces_a_readable_report(site):
     assert job["state"] == "done", job
     found = json.loads(call(site + "/api/report?name=backtest_SmaCross_DEMO_A")[1])
     assert "Sharpe" in found["text"] and call(site + found["picture"])[0] == 200
+
+
+@pytest.mark.parametrize("body", [{"command": "overfit", "symbol": "DEMO_A", "strategy": "Momentum"},
+                                  {"command": "ml-cv", "symbol": "DEMO_A", "models": ["ridge"]}], ids=lambda b: b["command"])
+def test_new_checks_run_from_the_page(site, body):
+    code, answer = call(site + "/api/run", body)
+    assert code == 200, answer
+    wanted = json.loads(answer)["id"]
+    for _ in range(400):
+        job = next(j for j in json.loads(call(site + "/api/jobs")[1]) if j["id"] == wanted)
+        if job["state"] not in ("waiting", "running"):
+            break
+        time.sleep(0.3)
+    assert job["state"] == "done", job

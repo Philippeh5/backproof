@@ -13,7 +13,8 @@ bp init work >/dev/null
 sed -i.bak 's/"random_runs": 300/"random_runs": 40/; s/"perturbations": 200/"perturbations": 20/' work/backproof.json
 for cmd in "show-config" "list-strategies" "list-data" "backtest -s SmaCross" "compare -s SmaCross Momentum" "optimize -s Momentum" \
   "walk-forward -s Momentum" "price --spot 100 --strike 100 --days 30 --vol 0.5" "iv --premium 8 --spot 100 --strike 100 --days 365" \
-  "surface" "pairs DEMO_B DEMO_A" "var" "regimes" "skill" "new-strategy MyIdea" "ml --models ridge logistic" "backtest -s DipBuyer"; do
+  "surface" "pairs DEMO_B DEMO_A" "var" "regimes" "skill" "new-strategy MyIdea" "ml --models ridge logistic" "backtest -s DipBuyer" "overfit -s Momentum --blocks 8" "ml-cv --models ridge" \
+  "cointegration DEMO_A DEMO_B" "portfolio DEMO_A DEMO_B DEMO_C"; do
   bp --dir work $cmd --json | python3 -c 'import json,sys; json.load(sys.stdin)' || { echo "FAILED: $cmd"; exit 1; }
 done
 code=0; bp --dir work validate -s MyIdea --json >/dev/null || code=$?

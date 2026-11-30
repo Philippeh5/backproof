@@ -30,6 +30,14 @@ result does not hang on exact prices.
 Metrics from the split date onwards, next to buy and hold. **It is only unseen data if you did not look at it while designing the
 strategy.** Each time you change the strategy and run `validate` again, it becomes less so.
 
+## overfitting
+Probability of backtest overfitting (Bailey, Borwein, Lopez de Prado, Zhu, 2017). Every variant of the `grid` is run over the
+whole data; the returns are cut into `blocks`, and for each way of using half of them to choose, the chosen variant is ranked on
+the other half. The figure is the share of splits where it lands in the lower half. Fails at 50% or more, warns at 25%. It judges
+the act of choosing among these variants, not one set of parameters; very similar variants make the ranking noisy.
+Choosing among variants with no skill scores about 50% on average, so pure noise stays under the threshold about half the time:
+**a fail is informative, a pass is weak evidence.**
+
 ## deflated_sharpe
 Bailey and Lopez de Prado (2014). With a declared `grid`, every combination is run before the split; the probability asks whether
 the validated parameters beat the Sharpe ratio that the best of that many unskilled variants would show. Combinations are

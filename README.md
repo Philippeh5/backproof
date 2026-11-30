@@ -37,6 +37,7 @@ backproof download-options && backproof surface --file deribit_btc_options.csv
 | `perturbed_prices` | Is it tied to one exact price history? | small noise often turns the Sharpe ratio negative |
 | `out_of_sample` | What happened in the later part of the data? | no positive risk-adjusted return |
 | `deflated_sharpe` | How much is left after counting the variants tried? | the best of that many unskilled variants could look as good |
+| `overfitting` | Does the best variant stay good on data that did not pick it? | it usually ranks in the lower half there |
 
 The exit code is `1` when any check fails, so it can gate a pipeline. Details and limits: [docs/validation.md](docs/validation.md).
 
@@ -53,6 +54,7 @@ A strategy that reads tomorrow's price is shipped as an example. On the demo dat
 | perturbed_prices | SKIP | figures are meaningless while the strategy fails the causality check |
 | out_of_sample | SKIP | figures are meaningless while the strategy fails the causality check |
 | deflated_sharpe | SKIP | figures are meaningless while the strategy fails the causality check |
+| overfitting | SKIP | figures are meaningless while the strategy fails the causality check |
 
 **Verdict: REJECTED** (failed: causality)
 
@@ -69,11 +71,12 @@ A classic moving-average crossover, profitable over the whole demo history, does
 | perturbed_prices | PASS | Sharpe stays positive on 100% of 200 noisy histories (median 0.40, 5% worst 0.13) |
 | out_of_sample | FAIL | from 2023-10-17: no positive risk-adjusted return (Sharpe -0.42 against -1.20) |
 | deflated_sharpe | FAIL | 66.2% probability of beating what luck gives over 20 combination(s), before 2023-10-17 |
+| overfitting | FAIL | the variant chosen on half the data ranks in the lower half of the other in 60% of 924 splits (20 variants) |
 
-**Verdict: REJECTED** (failed: random_timing, out_of_sample, deflated_sharpe)
+**Verdict: REJECTED** (failed: random_timing, out_of_sample, deflated_sharpe, overfitting)
 
 **Not being rejected does not show that a strategy will make money.** It only means these particular tests did not break it.
-`validate` takes about 20 seconds on 2,500 daily bars.
+`validate` takes well under a minute on 2,500 daily bars.
 
 ## Intraday data, stops and targets
 
@@ -102,6 +105,15 @@ period, and compares each model's positions with the same positions shifted in t
 
 Buy and hold: +3.3%, Sharpe 0.33. A model whose last column is above 5% has not shown timing skill. With 2 model(s) tried, one passing by luck becomes more likely with each extra model.
 
+## Cross-validation, cointegration, portfolios
+
+```bash
+backproof overfit -s SmaCross                    # probability of backtest overfitting (CSCV)
+backproof ml-cv --models ridge forest            # combinatorial purged cross-validation, several histories per model
+backproof cointegration DEMO_A DEMO_B            # Engle-Granger, with the half-life of the gap
+backproof portfolio DEMO_A DEMO_B DEMO_C         # inverse volatility, minimum variance, risk parity against equal weights
+```
+
 ## Web page
 
 ```bash
@@ -117,8 +129,8 @@ another computer, use an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 host`).
 |---|---|
 | Set up | `init`, `show-config`, `new-strategy`, `list-strategies` |
 | Data | `download-data`, `download-options`, `list-data`, or drop your own CSV in `data/` |
-| Research | `backtest`, `compare`, `validate`, `optimize`, `walk-forward`, `ml` |
-| Quant tools | `price` (Black-Scholes, Monte Carlo, Greeks), `iv`, `surface`, `pairs`, `var`, `regimes` |
+| Research | `backtest`, `compare`, `validate`, `optimize`, `walk-forward`, `overfit`, `ml`, `ml-cv` |
+| Quant tools | `price` (Black-Scholes, Monte Carlo, Greeks), `iv`, `surface`, `pairs`, `cointegration`, `portfolio`, `var`, `regimes` |
 | Interfaces | `web`, and `skill`, which prints instructions for AI agents |
 
 Every command accepts `--json`. Exit codes: `0` done, `1` strategy rejected, `2` something to fix in the call, `3` unexpected
@@ -157,15 +169,14 @@ plus a few quantitative tools. It shares no code with Freqtrade.
 ## Limits
 
 - Fills inside a bar are only as good as the finest data given; no order book.
-- One market per run; no portfolios yet.
+- Strategies trade one market; `portfolio` allocates between markets but does not run strategies on them.
 - Short positions pay no borrowing or funding cost.
 - Constant fee and slippage, no market impact.
 - Data you download comes from the providers' public interfaces and is subject to their terms.
 
 ## Roadmap
 
-Not built yet: combinatorial purged cross-validation, cointegration tests, GARCH, delta hedging, portfolios, custom machine
-learning features.
+Not built yet: GARCH, delta hedging, strategies on several markets, Johansen cointegration, custom machine learning features.
 
 ## Development
 

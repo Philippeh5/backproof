@@ -1,6 +1,6 @@
 """Synthetic demo data, generated locally: no market data is distributed with this package.
 
-DEMO_A and DEMO_B are random walks with changing volatility and a slowly moving drift; demo_options.csv is a made-up option
+DEMO_A, DEMO_B and DEMO_C are random walks with changing volatility and a slowly moving drift; demo_options.csv is a made-up option
 chain priced from a simple smile. Use `download-data` for real prices.
 """
 from datetime import datetime, timezone
@@ -51,4 +51,5 @@ def option_chain(forward=50_000.0):
 def files():
     """{file name: table}, always identical."""
     shared = np.random.default_rng(7).standard_normal(BARS)
-    return {"DEMO_A.csv": prices(11, 100.0, shared), "DEMO_B.csv": prices(23, 40.0, shared), "demo_options.csv": option_chain()}
+    return {"DEMO_A.csv": prices(11, 100.0, shared), "DEMO_B.csv": prices(23, 40.0, shared), "DEMO_C.csv": prices(41, 250.0, shared * 0.4),
+            "demo_options.csv": option_chain()}

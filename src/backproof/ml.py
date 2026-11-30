@@ -12,6 +12,7 @@ from backproof.validate import Replay, costs, periods_of
 from backproof.workspace import UsageError
 
 MODELS = ("ridge", "logistic", "forest", "boosting")
+MEMORY = 50  # bars a feature row looks back on, itself included (the longest window below)
 
 
 def features(prices):

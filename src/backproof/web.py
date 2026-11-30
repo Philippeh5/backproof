@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from backproof import data, ml
 from backproof.workspace import UsageError, packaged
 
-RUNS = ("backtest", "validate", "compare", "optimize", "walk-forward", "ml")
+RUNS = ("backtest", "validate", "compare", "optimize", "walk-forward", "overfit", "ml", "ml-cv")
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 MAX_PENDING = 5
 
@@ -50,7 +50,7 @@ class App:
         if symbol not in symbols:
             raise UsageError("unknown data file")
         args = [kind, "--symbol", symbol]
-        if kind == "ml":
+        if kind in ("ml", "ml-cv"):
             models = body.get("models")
             if not isinstance(models, list) or not models or any(m not in ml.MODELS for m in models):
                 raise UsageError("choose at least one model")

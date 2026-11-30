@@ -30,7 +30,7 @@ function markdown(text) {
   }
   return box;
 }
-const COMMANDS = [["validate", "Validate"], ["backtest", "Backtest"], ["compare", "Compare"], ["optimize", "Optimize"], ["walk-forward", "Walk-forward"], ["ml", "ML models"]];
+const COMMANDS = [["validate", "Validate"], ["backtest", "Backtest"], ["compare", "Compare"], ["optimize", "Optimize"], ["walk-forward", "Walk-forward"], ["overfit", "Overfitting probability"], ["ml", "ML walk-forward"], ["ml-cv", "ML cross-validation"]];
 let overview;
 function field(label, id, options, multiple = false, selected = []) {
   return el("label", {}, label, el("select", { id, multiple, size: multiple ? Math.min(options.length, 5) : null },
@@ -40,7 +40,7 @@ function buildForm(keep = {}) {
   const command = keep.command || "validate", names = overview.strategies.map(s => [s.name, s.name]);
   const symbols = overview.data.map(d => [d.symbol, `${d.symbol} (${d.rows} bars)`]);
   const parts = [field("Command", "command", COMMANDS, false, [command])];
-  if (command === "ml") parts.push(field("Models", "models", overview.models.map(m => [m, m]), true, ["ridge", "logistic"]));
+  if (command === "ml" || command === "ml-cv") parts.push(field("Models", "models", overview.models.map(m => [m, m]), true, ["ridge", "logistic"]));
   else if (command === "compare") parts.push(field("Strategies", "strategies", names, true, names.slice(0, 2).map(n => n[0])));
   else parts.push(field("Strategy", "strategy", names, false, [keep.strategy || "SmaCross"]));
   parts.push(field("Data", "symbol", symbols, false, [keep.symbol || overview.default_symbol]));
