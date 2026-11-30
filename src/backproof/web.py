@@ -55,7 +55,8 @@ class App:
             if not isinstance(models, list) or not models or any(m not in ml.MODELS for m in models):
                 raise UsageError("choose at least one model")
             return args + ["--models", *models]
-        known = {s["name"] for s in self.command("list-strategies")[1].get("strategies", [])}
+        listed = self.command("list-strategies")[1].get("strategies", [])
+        known = {s["name"] for s in listed if not s.get("multi")}  # several markets: command line only for now
         chosen = body.get("strategies") if kind == "compare" else [body.get("strategy")]
         if not isinstance(chosen, list) or not chosen or any(s not in known for s in chosen):
             raise UsageError("unknown strategy")

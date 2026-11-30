@@ -15,6 +15,7 @@ class Strategy:
 
     params: dict = {}
     grid: dict = {}
+    multi = False  # True for backproof.multi.MultiStrategy
     stop_loss = None  # e.g. 0.05: leave when the price moves 5% against the entry
     take_profit = None  # e.g. 0.02: leave when it moves 2% in favour
 
@@ -51,7 +52,7 @@ def load_all(ws):
             errors[path.name] = f"{type(e).__name__}: {e}"
             continue
         for name, obj in inspect.getmembers(module, inspect.isclass):
-            if issubclass(obj, Strategy) and obj is not Strategy and obj.__module__ == module_name:
+            if issubclass(obj, Strategy) and obj.__module__ == module_name:
                 if name in found:
                     errors[path.name] = f"duplicate strategy name {name}, ignored"
                 else:

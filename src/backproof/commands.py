@@ -2,9 +2,12 @@
 import numpy as np
 import pandas as pd
 
-from backproof import data, engine, ml, mlcv, optimize, report, strategy, validate
-from backproof.quant import cointegration, options, overfit, pairs, portfolio, regimes, risk
+from backproof import data, engine, ml, mlcv, multi, optimize, report, strategy, validate
+from backproof.quant import cointegration, garch, hedging, options, overfit, pairs, portfolio, regimes, risk
 from backproof.workspace import UsageError, create
+
+
+MAX_CELLS = 20_000_000  # simulated prices held in memory at once
 
 
 def parameters(cls, pairs_):
@@ -34,6 +37,44 @@ def prices_of(ws, a):
     return symbol, data.load(ws, symbol, a.start, a.end)
 
 
+def single(cls):
+    if cls.multi:
+        raise UsageError(f"{cls.__name__} trades several markets: only `backtest` and `validate` run it, with --symbols A B C")
+    return cls
+
+
+def frames_of(ws, a, cls):
+    if not cls.multi:
+        raise UsageError(f"{cls.__name__} trades one market: use --symbol")
+    if a.symbol or getattr(a, "detail", None):
+        raise UsageError("--symbols cannot be combined with --symbol or --detail")
+    if len(set(a.symbols)) != len(a.symbols) or len(a.symbols) < 2:
+        raise UsageError("--symbols needs at least two different markets")
+    return multi.align({s: data.load(ws, s, a.start, a.end) for s in a.symbols})
+
+
+def multi_backtest(a, ws, cls, params):
+    frames = frames_of(ws, a, cls)
+    costs = validate.costs(ws.config)
+    first = frames[a.symbols[0]]
+    periods = validate.periods_of(first, ws.config)
+    result = multi.run(frames, instance(cls, params), **costs)
+    import pandas as pd_
+    equal = pd_.DataFrame(1 / len(frames), index=first.index, columns=a.symbols)
+    hold = multi.run(frames, multi.Replay(equal), **costs)
+    mine, reference = engine.metrics(result.equity, periods), engine.metrics(hold.equity, periods)
+    name = f"backtest_{cls.__name__}_{'_'.join(a.symbols)}"[:90]
+    picture = report.lines(ws, name, {cls.__name__: result.equity, "Equal weights, held": hold.equity}, "Equity",
+                           log=bool((result.equity > 0).all()))
+    out = {"strategy": cls.__name__, "params": {**cls.params, **params}, "markets": a.symbols, "metrics": mine, "trades": result.trades,
+           "fees": result.fees, "equal_weights": reference, "plot": picture}
+    text = (f"**{cls.__name__} on {', '.join(a.symbols)}**, {first.index[0]:%Y-%m-%d} to {first.index[-1]:%Y-%m-%d}\n\n"
+            + report.table(report.METRIC_HEADERS, [report.metric_row(cls.__name__, mine, result.trades),
+                                                   report.metric_row("Equal weights, held", reference, hold.trades)]))
+    out["report"] = report.save(ws, name, out, text)
+    return out, text, 0
+
+
 def detail_of(ws, a):
     return data.load(ws, a.detail) if getattr(a, "detail", None) else None
 
@@ -57,7 +98,7 @@ def new_strategy(a, ws):
 
 def list_strategies(a, ws):
     found, errors = strategy.load_all(ws)
-    rows = [{"name": n, "params": c.params, "grid": c.grid, "doc": (c.__doc__ or "").strip().split("\n")[0]} for n, c in sorted(found.items())]
+    rows = [{"name": n, "multi": c.multi, "params": c.params, "grid": c.grid, "doc": (c.__doc__ or "").strip().split("\n")[0]} for n, c in sorted(found.items())]
     text = report.table(["Strategy", "Parameters", "Description"], [(r["name"], r["params"] or "—", r["doc"]) for r in rows])
     text += "".join(f"\n\n{file} did not load: {why}" for file, why in errors.items())
     return {"strategies": rows, "errors": errors}, text, 0
@@ -81,6 +122,9 @@ def download_options(a, ws):
 def backtest(a, ws):
     cls = strategy.get(ws, a.strategy)
     params = parameters(cls, a.param)
+    if a.symbols:
+        return multi_backtest(a, ws, cls, params)
+    single(cls)
     symbol, prices = prices_of(ws, a)
     costs, periods = validate.costs(ws.config), validate.periods_of(prices, ws.config)
     detail = detail_of(ws, a)
@@ -105,7 +149,7 @@ def compare(a, ws):
     symbol, prices = prices_of(ws, a)
     rows, curves = [], {}
     for name in a.strategy:
-        cls = strategy.get(ws, name)
+        cls = single(strategy.get(ws, name))
         result = engine.run(prices, instance(cls, {}), **validate.costs(ws.config))
         rows.append({"strategy": name, "trades": result.trades, **engine.metrics(result.equity, validate.periods_of(prices, ws.config))})
         curves[name] = result.equity
@@ -118,7 +162,7 @@ def compare(a, ws):
 
 
 def run_optimize(a, ws):
-    cls = strategy.get(ws, a.strategy)
+    cls = single(strategy.get(ws, a.strategy))
     symbol, prices = prices_of(ws, a)
     out = optimize.optimize(cls, prices, ws.config, a.metric, a.top)
     out["symbol"] = symbol
@@ -130,7 +174,7 @@ def run_optimize(a, ws):
 
 
 def run_walk_forward(a, ws):
-    cls = strategy.get(ws, a.strategy)
+    cls = single(strategy.get(ws, a.strategy))
     symbol, prices = prices_of(ws, a)
     out, equity = optimize.walk_forward(cls, prices, ws.config, a.train, a.test, a.metric)
     out["symbol"] = symbol
@@ -148,8 +192,13 @@ def run_validate(a, ws):
     cls = strategy.get(ws, a.strategy)
     params = parameters(cls, a.param)
     instance(cls, params)
-    symbol, prices = prices_of(ws, a)
-    out = validate.validate(cls, prices, ws.config, params, detail_of(ws, a))
+    if a.symbols:
+        out = multi.validate(cls, frames_of(ws, a, cls), ws.config, params)
+        symbol = "_".join(a.symbols)[:60]
+    else:
+        single(cls)
+        symbol, prices = prices_of(ws, a)
+        out = validate.validate(cls, prices, ws.config, params, detail_of(ws, a))
     out["symbol"] = symbol
     mark = {"pass": "PASS", "fail": "FAIL", "warn": "WARN", "skipped": "SKIP"}
     text = (f"**Validation of {cls.__name__} on {symbol}**, {out['start']} to {out['end']}, parameters {out['params'] or 'none'}\n\n"
@@ -362,7 +411,7 @@ def run_portfolio(a, ws):
 
 
 def run_overfit(a, ws):
-    cls = strategy.get(ws, a.strategy)
+    cls = single(strategy.get(ws, a.strategy))
     symbol, prices = prices_of(ws, a)
     returns, used = validate.variant_returns(cls, prices, ws.config)
     try:
@@ -391,4 +440,66 @@ def run_ml_cv(a, ws):
             + "\n\nTraining here may use bars that come after a test group, so this measures stability, not what trading would have earned: "
             "use `ml` for that.")
     out["report"] = report.save(ws, f"mlcv_{symbol}", out, text)
+    return out, text, 0
+
+
+def run_garch(a, ws):
+    symbol, prices = prices_of(ws, a)
+    if a.horizon > 10_000:
+        raise UsageError("horizon of 10000 bars at most")
+    logs = np.log(prices.close).diff().dropna()
+    cut = validate.split_point(prices, ws.config)
+    train, later = logs.loc[logs.index < cut], logs.loc[logs.index >= cut]
+    try:
+        params = garch.fit(train)
+    except ValueError as e:
+        raise UsageError(str(e)) from None
+    predicted = pd.Series(garch.filtered(logs.to_numpy(), params), index=logs.index)
+    rolling = (logs**2).shift(1).rolling(a.window).mean()
+    kept = later.index[rolling.loc[later.index].notna()]
+    squares = (logs.loc[kept] - params["mu"]) ** 2
+    losses = {"GARCH(1,1)": garch.qlike(squares, predicted.loc[kept]), f"Rolling {a.window} bars": garch.qlike(squares, rolling.loc[kept])}
+    periods = validate.periods_of(prices, ws.config)
+    ahead = np.sqrt(garch.forecast(logs.to_numpy(), params, a.horizon) * periods)
+    key = f"garch_{symbol}"
+    out = {"symbol": symbol, "fitted_before": str(cut.date()), "parameters": params, "qlike_unseen": losses,
+           "annualised_volatility_forecast": [float(v) for v in ahead],
+           "plot": report.lines(ws, key, {"GARCH volatility (annualised)": np.sqrt(predicted * periods),
+                                          f"Rolling {a.window}": np.sqrt(rolling * periods).dropna()}, f"{symbol}: volatility")}
+    half = f"{params['half_life_bars']:.0f} bars" if params["half_life_bars"] else "none"
+    text = (f"**{symbol}**: fitted before {cut:%Y-%m-%d}\n\n"
+            + report.table(["omega", "alpha", "beta", "Persistence", "Half-life of a shock", "Long-run volatility"],
+                           [(f"{params['omega']:.2e}", f"{params['alpha']:.3f}", f"{params['beta']:.3f}", f"{params['persistence']:.3f}", half,
+                             f"{np.sqrt(params['long_run_variance'] * periods):.0%}")])
+            + f"\n\nForecast quality on {len(kept)} later bars (QLIKE, lower is better): "
+            + ", ".join(f"{k} {v:.4f}" for k, v in losses.items())
+            + f"\n\nExpected volatility, next bar: {ahead[0]:.0%}; in {a.horizon} bars: {ahead[-1]:.0%}")
+    out["report"] = report.save(ws, key, out, text)
+    return out, text, 0
+
+
+def run_hedge(a, ws):
+    if min(a.days, a.implied, a.realised) <= 0 or a.cost < 0 or not 100 <= a.scenarios <= 200_000:
+        raise UsageError("days and volatilities must be positive, cost not negative, scenarios between 100 and 200000")
+    if not 0.01 <= a.moneyness <= 100 or max(a.implied, a.realised) > 20 or a.days > 36500:
+        raise UsageError("moneyness between 0.01 and 100, volatilities up to 20 (2000%), days up to 36500")
+    if any(not 1 <= s <= 5000 for s in a.steps) or max(a.steps) * a.scenarios > MAX_CELLS:
+        raise UsageError(f"steps between 1 and 5000, and steps x scenarios at most {MAX_CELLS:,} (memory)")
+    t, spot = a.days / 365, 100.0
+    strike = spot * a.moneyness
+    premium = float(options.bs_price(spot, strike, t, a.rate, a.implied, a.type))
+    rows, spread = [], {}
+    for steps in sorted(set(a.steps)):
+        paths = hedging.simulate(spot, t, a.rate, a.realised, steps, a.scenarios, ws.config["seed"])
+        pnl = hedging.hedge_paths(paths, strike, t, a.rate, a.implied, a.type, a.cost)
+        rows.append({"rebalancings": steps, "mean": float(pnl.mean()), "std": float(pnl.std(ddof=1)), "worst_1%": float(np.quantile(pnl, 0.01)),
+                     "share_losing": float((pnl < 0).mean())})
+        spread[steps] = pnl
+    out = {"premium": premium, "implied": a.implied, "realised": a.realised, "days": a.days, "type": a.type, "results": rows}
+    text = (f"**Selling one {a.type}** (spot 100, strike {strike:g}, {a.days:g} days) for {premium:.3f}, hedged with its delta. Priced at "
+            f"{a.implied:.0%} volatility, the market moves at {a.realised:.0%}; cost {a.cost:.2%} per trade; {a.scenarios} simulated paths.\n\n"
+            + report.table(["Rebalancings", "Mean profit", "Standard deviation", "1% worst", "Paths losing"],
+                           [(r["rebalancings"], f"{r['mean']:+.3f}", f"{r['std']:.3f}", f"{r['worst_1%']:+.3f}", f"{r['share_losing']:.0%}") for r in rows])
+            + "\n\nHedging more often narrows the spread but pays more costs; the mean follows the gap between the two volatilities.")
+    out["report"] = report.save(ws, "hedge", out, text)
     return out, text, 0

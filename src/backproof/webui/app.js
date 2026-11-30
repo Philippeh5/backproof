@@ -37,7 +37,7 @@ function field(label, id, options, multiple = false, selected = []) {
     options.map(([v, t]) => el("option", { value: v, selected: selected.includes(v) }, t))));
 }
 function buildForm(keep = {}) {
-  const command = keep.command || "validate", names = overview.strategies.map(s => [s.name, s.name]);
+  const command = keep.command || "validate", names = overview.strategies.filter(s => !s.multi).map(s => [s.name, s.name]);
   const symbols = overview.data.map(d => [d.symbol, `${d.symbol} (${d.rows} bars)`]);
   const parts = [field("Command", "command", COMMANDS, false, [command])];
   if (command === "ml" || command === "ml-cv") parts.push(field("Models", "models", overview.models.map(m => [m, m]), true, ["ridge", "logistic"]));

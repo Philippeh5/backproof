@@ -114,6 +114,37 @@ backproof cointegration DEMO_A DEMO_B            # Engle-Granger, with the half-
 backproof portfolio DEMO_A DEMO_B DEMO_C         # inverse volatility, minimum variance, risk parity against equal weights
 ```
 
+## Several markets
+
+A `MultiStrategy` receives every market's bar and answers with the share to hold in each:
+
+```python
+from backproof.multi import MultiStrategy
+
+
+class HalfAndHalf(MultiStrategy):
+    def on_bars(self, date, bars):                 # {symbol: bar}, finished bars only
+        return {symbol: 0.5 for symbol in bars}    # scaled down if the sizes add up to more than 1
+```
+
+`backproof backtest -s CrossMomentum --symbols DEMO_A DEMO_B DEMO_C`, and the same with `validate`, which checks causality,
+costs, random timing and the later data. On the demo data, which was generated with slowly drifting trends that a momentum rule
+can pick up, so the very large figure below says nothing about real markets:
+
+**CrossMomentum on DEMO_A, DEMO_B, DEMO_C**, 2019-01-01 to 2025-11-04
+
+|  | Total return | Per year | Sharpe | Sortino | Max drawdown | Trades |
+|---|---|---|---|---|---|---|
+| CrossMomentum | +5128.0% | +78.2% | 1.33 | 2.07 | -47% | 62 |
+| Equal weights, held | +281.7% | +21.6% | 0.67 | 0.99 | -45% | 3 |
+
+## Volatility and hedging
+
+```bash
+backproof garch --symbol DEMO_A                    # GARCH(1,1), scored on later data against a rolling window
+backproof hedge --implied 0.7 --realised 0.5       # sell an option, hedge its delta, see what remains
+```
+
 ## Web page
 
 ```bash
@@ -130,7 +161,7 @@ another computer, use an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 host`).
 | Set up | `init`, `show-config`, `new-strategy`, `list-strategies` |
 | Data | `download-data`, `download-options`, `list-data`, or drop your own CSV in `data/` |
 | Research | `backtest`, `compare`, `validate`, `optimize`, `walk-forward`, `overfit`, `ml`, `ml-cv` |
-| Quant tools | `price` (Black-Scholes, Monte Carlo, Greeks), `iv`, `surface`, `pairs`, `cointegration`, `portfolio`, `var`, `regimes` |
+| Quant tools | `price` (Black-Scholes, Monte Carlo, Greeks), `iv`, `surface`, `hedge`, `garch`, `pairs`, `cointegration`, `portfolio`, `var`, `regimes` |
 | Interfaces | `web`, and `skill`, which prints instructions for AI agents |
 
 Every command accepts `--json`. Exit codes: `0` done, `1` strategy rejected, `2` something to fix in the call, `3` unexpected
@@ -169,14 +200,18 @@ plus a few quantitative tools. It shares no code with Freqtrade.
 ## Limits
 
 - Fills inside a bar are only as good as the finest data given; no order book.
-- Strategies trade one market; `portfolio` allocates between markets but does not run strategies on them.
+- Sharpe, volatility and yearly returns assume the market trades every day, around the clock. For stocks or other session
+  markets set `periods_per_year` to 252 for daily bars; intraday session data is still annualised as 24 hours a day and
+  overstates them. Pass/fail decisions barely depend on it.
+- Strategies on several markets have four checks instead of eight, no parameter search, no stops and no web page entry yet.
 - Short positions pay no borrowing or funding cost.
 - Constant fee and slippage, no market impact.
 - Data you download comes from the providers' public interfaces and is subject to their terms.
 
 ## Roadmap
 
-Not built yet: GARCH, delta hedging, strategies on several markets, Johansen cointegration, custom machine learning features.
+Not built yet: parameter search for several markets, other volatility models (GJR, Student-t), Johansen cointegration, custom
+machine learning features.
 
 ## Development
 

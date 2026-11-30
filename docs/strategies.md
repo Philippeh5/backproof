@@ -29,3 +29,9 @@ between.
 Using `prepare` with pandas: compute rolling values (`prices.close.rolling(20).mean()`), keep them as a dictionary by date, read
 them in `on_bar`. Anything that uses `shift(-n)`, `.mean()` of the whole column, or a scaler fitted on all rows will be rejected
 by `validate`.
+
+## Several markets
+
+Subclass `backproof.multi.MultiStrategy` and write `on_bars(date, bars)`. Only dates present in every chosen market are used.
+Return `{symbol: share}`; missing markets mean 0, negative shares are short, and the sizes are scaled to at most 1 in total.
+Orders are sent when the answer changes. `stop_loss`, `take_profit`, `grid` and `on_bar` are not used.

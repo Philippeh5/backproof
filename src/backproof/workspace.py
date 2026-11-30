@@ -56,7 +56,7 @@ def create(root):
     created = []
     for sub in ("strategies", "data", "results"):
         (root / sub).mkdir(parents=True, exist_ok=True)
-    wanted = [(packaged("templates") / name, root / "strategies" / name) for name in ("examples.py", "cheater.py")]
+    wanted = [(packaged("templates") / name, root / "strategies" / name) for name in ("examples.py", "cheater.py", "portfolios.py")]
     for source, target in wanted:
         if not target.exists():
             with resources.as_file(source) as path:

@@ -43,3 +43,9 @@ Bailey and Lopez de Prado (2014). With a declared `grid`, every combination is r
 the validated parameters beat the Sharpe ratio that the best of that many unskilled variants would show. Combinations are
 correlated, and variants you tried by hand are not counted. A long-only rule in a rising market can score high without timing
 skill: read it together with `random_timing` and buy and hold.
+
+## Several markets
+
+`validate --symbols` runs causality (all markets cut or altered together), costs, random timing (the whole table of positions
+shifted in time) and the later data against equal weights held. There is no perturbation, deflated Sharpe ratio or overfitting
+check there yet: not being rejected says less than for a single market.

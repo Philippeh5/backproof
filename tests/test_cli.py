@@ -27,7 +27,8 @@ OFFLINE = [["show-config"], ["list-strategies"], ["list-data"], ["backtest", "-s
            ["optimize", "-s", "Momentum"], ["walk-forward", "-s", "Momentum"], ["price", "--spot", "100", "--strike", "100", "--days", "365", "--vol", "0.2"],
            ["iv", "--premium", "8", "--spot", "100", "--strike", "100", "--days", "365"], ["surface"], ["pairs", "DEMO_B", "DEMO_A"], ["var"],
            ["regimes"], ["skill"], ["overfit", "-s", "Momentum", "--blocks", "8"], ["ml-cv", "--models", "ridge"],
-           ["cointegration", "DEMO_A", "DEMO_B"], ["portfolio", "DEMO_A", "DEMO_B", "DEMO_C"]]
+           ["cointegration", "DEMO_A", "DEMO_B"], ["portfolio", "DEMO_A", "DEMO_B", "DEMO_C"],
+           ["garch"], ["hedge", "--scenarios", "500"], ["backtest", "-s", "CrossMomentum", "--symbols", "DEMO_A", "DEMO_B"]]
 
 
 @pytest.mark.parametrize("args", OFFLINE, ids=lambda a: a[0])
@@ -37,6 +38,11 @@ def test_command_prints_json_and_text(home, args):
     json.loads(out)
     code, out = run(home, *args)
     assert code == 0 and out.strip()
+
+
+def test_validate_several_markets_from_the_command_line(home):
+    code, out = run(home, "validate", "-s", "CrossMomentum", "--symbols", "DEMO_A", "DEMO_B", "DEMO_C", "--json")
+    assert code in (0, 1) and len(json.loads(out)["checks"]) == 4, out
 
 
 def test_validate_exit_code_follows_the_verdict(home):
@@ -51,7 +57,10 @@ def test_validate_exit_code_follows_the_verdict(home):
     ["backtest", "-s", "SmaCross", "--start", "2040-01-01"], ["validate", "-s", "SmaCross", "--start", "2026-10-01"],
     ["price", "--spot", "0", "--strike", "1", "--days", "1", "--vol", "1"], ["surface", "--file", "../backproof.json"],
     ["pairs", "DEMO_B", "DEMO_A", "--entry", "0.1"], ["cointegration", "DEMO_A", "DEMO_A"], ["portfolio", "DEMO_A"],
-    ["portfolio", "DEMO_A", "NOPE"], ["overfit", "-s", "BuyAndHold"], ["ml-cv", "--groups", "2"], ["new-strategy", "bad name"], ["walk-forward", "-s", "BuyAndHold"],
+    ["portfolio", "DEMO_A", "NOPE"], ["backtest", "-s", "CrossMomentum"], ["backtest", "-s", "SmaCross", "--symbols", "DEMO_A", "DEMO_B"],
+    ["backtest", "-s", "CrossMomentum", "--symbols", "DEMO_A"], ["optimize", "-s", "CrossMomentum"], ["hedge", "--days", "0"],
+    ["garch", "--start", "2025-06-01"],
+    ["hedge", "--scenarios", "200000", "--steps", "5000"], ["hedge", "--moneyness", "0"], ["hedge", "--moneyness", "-1"], ["garch", "--horizon", "100000000"], ["overfit", "-s", "BuyAndHold"], ["ml-cv", "--groups", "2"], ["new-strategy", "bad name"], ["walk-forward", "-s", "BuyAndHold"],
 ], ids=lambda a: " ".join(a)[:50])
 def test_user_mistakes_exit_2_with_a_message(home, args):
     code, out = run(home, *args, "--json")
