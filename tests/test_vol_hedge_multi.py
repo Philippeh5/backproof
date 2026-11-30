@@ -114,7 +114,75 @@ def test_multi_validation_catches_a_cheater_and_runs_the_example(ws, quick):
     cheat = multi.validate(Oracle, frames(ws), quick)
     assert cheat["failed"] == ["causality"]
     honest = multi.validate(strategy.get(ws, "CrossMomentum"), frames(ws), quick)
-    assert honest["checks"][0]["status"] == "pass" and len(honest["checks"]) == 4
+    assert honest["checks"][0]["status"] == "pass" and [c["check"] for c in honest["checks"]] == list(multi.CHECKS)
+
+
+class NoisePicker(multi.MultiStrategy):
+    """No skill: picks a market at random every few bars; the grid only changes the dice."""
+
+    params = {"seed": 0}
+    grid = {"seed": list(range(8))}
+
+    def setup(self):
+        self.rng, self.count, self.choice = np.random.default_rng(self.p["seed"]), 0, {}
+
+    def on_bars(self, date, bars):
+        if self.count % 10 == 0:
+            self.choice = {sorted(bars)[self.rng.integers(len(bars))]: 1.0}
+        self.count += 1
+        return self.choice
+
+
+def test_multi_battery_rejects_luck_and_reports_every_check(ws, quick):
+    report = multi.validate(NoisePicker, frames(ws), quick)
+    found = {c["check"]: c for c in report["checks"]}
+    assert report["verdict"] == "rejected", report
+    assert found["deflated_sharpe"]["trials"] == 8 and found["overfitting"]["splits"] == 924
+    assert 0 <= found["perturbed_prices"]["share_positive"] <= 1
+
+
+class Follower(multi.MultiStrategy):
+    """Holds b after a rose: right only if b really follows a."""
+
+    def setup(self):
+        self.previous = None
+
+    def on_bars(self, date, bars):
+        rose = self.previous is not None and bars["a"].close > self.previous
+        self.previous = bars["a"].close
+        return {"b": 1.0} if rose else {}
+
+
+def test_a_real_link_between_markets_survives_the_multi_battery(quick):
+    rng = np.random.default_rng(12)
+    leader = rng.normal(0, 0.02, 1500)
+    follower = rng.normal(0, 0.008, 1500)
+    follower[2:] += 0.6 * leader[:-2]  # b moves two bars after a: still tradable with a next-bar fill
+    follower[1:] += 0.6 * leader[:-1]
+    pair = {"a": make_prices(100 * np.exp(np.cumsum(leader))), "b": make_prices(100 * np.exp(np.cumsum(follower)))}
+    found = {c["check"]: c["status"] for c in multi.validate(Follower, pair, quick)["checks"]}
+    for name in ("causality", "random_timing", "perturbed_prices", "out_of_sample"):
+        assert found[name] == "pass", found
+
+
+def test_multi_cheater_skips_all_other_checks(ws, quick):
+    class Future(multi.MultiStrategy):
+        def prepare(self, all_prices):
+            self.up = {s: (f.close.shift(-1) > f.close).to_dict() for s, f in all_prices.items()}
+
+        def on_bars(self, date, bars):
+            return {s: 0.3 for s in bars if self.up[s][date]}
+
+    report = multi.validate(Future, frames(ws), quick)
+    assert report["failed"] == ["causality"] and [c["status"] for c in report["checks"][1:]] == ["skipped"] * 7
+
+
+def test_stops_on_several_markets_are_refused_not_ignored(ws):
+    class Stopped(NoisePicker):
+        stop_loss = 0.1
+
+    with pytest.raises(Exception, match="not supported"):
+        multi.run(frames(ws), Stopped())
 
 
 def test_unknown_market_in_an_answer_is_explained(ws):

@@ -12,7 +12,7 @@ future data fetched from somewhere else by the strategy itself. If it fails, the
 The backtest at 0, 1, 2 and 3 times the configured fee and slippage.
 
 ## fill_detail
-Only meaningful for strategies with `stop_loss` or `take_profit`. The strategy is run assuming the stop comes first when a bar
+Applies to strategies with `stop_loss` or `take_profit` only (otherwise "n/a"). The strategy is run assuming the stop comes first when a bar
 reaches both, then assuming the target does, and with `--detail` on the finer data. It fails when profit or loss depends on that
 order and no finer data settles it in favour of profit; with finer data on the profit side it warns. A strategy that loses either
 way passes this check: `costs` is the one that rejects it. The `costs` and `random_timing` checks use the finer data too.
@@ -31,12 +31,15 @@ Metrics from the split date onwards, next to buy and hold. **It is only unseen d
 strategy.** Each time you change the strategy and run `validate` again, it becomes less so.
 
 ## overfitting
-Probability of backtest overfitting (Bailey, Borwein, Lopez de Prado, Zhu, 2017). Every variant of the `grid` is run over the
+Probability of backtest overfitting (Bailey, Borwein, Lopez de Prado, Zhu, 2017). Without a `grid` it is not applicable. Every variant of the `grid` is run over the
 whole data; the returns are cut into `blocks`, and for each way of using half of them to choose, the chosen variant is ranked on
-the other half. The figure is the share of splits where it lands in the lower half. Fails at 50% or more, warns at 25%. It judges
-the act of choosing among these variants, not one set of parameters; very similar variants make the ranking noisy.
-Choosing among variants with no skill scores about 50% on average, so pure noise stays under the threshold about half the time:
-**a fail is informative, a pass is weak evidence.**
+the other half. The probability is the share of splits where it lands in the lower half.
+
+That figure alone is also high when all variants perform alike, because their ranking is then close to random. The check
+therefore **fails only when the probability reaches 50% and the chosen variant loses money on the unused half in 20% of splits or
+more** (`max_overfit_probability`, `max_unseen_loss`). It warns when either is true alone, or from 25%. It judges the act of
+choosing among these variants, not one set of parameters. Choosing among variants with no skill often only earns a warning:
+**a fail is a strong signal, anything else is weak evidence.**
 
 ## deflated_sharpe
 Bailey and Lopez de Prado (2014). With a declared `grid`, every combination is run before the split; the probability asks whether
@@ -46,6 +49,7 @@ skill: read it together with `random_timing` and buy and hold.
 
 ## Several markets
 
-`validate --symbols` runs causality (all markets cut or altered together), costs, random timing (the whole table of positions
-shifted in time) and the later data against equal weights held. There is no perturbation, deflated Sharpe ratio or overfitting
-check there yet: not being rejected says less than for a single market.
+`validate --symbols` runs the same eight checks. Causality cuts or alters all markets together; random timing shifts the whole
+table of positions in time; the later data is compared with equal weights held; perturbation adds independent noise to each
+market, which also loosens the links between them, so it is a harsher test for strategies that rely on those links. Stops are not
+supported there, so `fill_detail` is "n/a": seven checks apply.

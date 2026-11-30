@@ -105,9 +105,25 @@ def test_choosing_among_noise_is_not_passed_as_sound(quick):
 def test_a_choice_that_holds_up_passes_and_a_failing_one_rejects(quick):
     found = validate.overfitting(TrendGrid, trending(), quick)
     assert found["status"] == "pass" and found["pbo"] < 0.25, found
-    strict = {**quick, "validate": {**quick["validate"], "max_overfit_probability": 0.0}}
+    strict = {**quick, "validate": {**quick["validate"], "max_overfit_probability": 0.0, "max_unseen_loss": 0.0}}
     report = validate.validate(TrendGrid, trending(), strict)
     assert "overfitting" in report["failed"] and report["verdict"] == "rejected"
+
+
+class Alike(Trend):
+    grid = {"back": [3, 4, 5, 6]}
+
+
+def test_variants_that_perform_alike_are_never_rejected_for_it(quick):
+    """With a real effect and near-identical variants the rank is close to random, yet nothing is wrong."""
+    results = [validate.overfitting(Alike, trending(seed), quick) for seed in range(8)]
+    assert max(r["pbo"] for r in results) >= 0.5, "the situation under test did not occur"
+    assert all(r["status"] != "fail" and r["share_unseen_loss"] < 0.2 for r in results), [r["status"] for r in results]
+
+
+def test_noise_variants_that_lose_when_chosen_are_rejected(quick):
+    results = [validate.overfitting(NoiseGrid, trending(seed), quick) for seed in range(8)]
+    assert sum(r["status"] == "fail" for r in results) >= 1, [(r["pbo"], r["share_unseen_loss"]) for r in results]
 
 
 def test_same_seed_same_report(quick):

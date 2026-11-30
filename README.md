@@ -37,7 +37,7 @@ backproof download-options && backproof surface --file deribit_btc_options.csv
 | `perturbed_prices` | Is it tied to one exact price history? | small noise often turns the Sharpe ratio negative |
 | `out_of_sample` | What happened in the later part of the data? | no positive risk-adjusted return |
 | `deflated_sharpe` | How much is left after counting the variants tried? | the best of that many unskilled variants could look as good |
-| `overfitting` | Does the best variant stay good on data that did not pick it? | it usually ranks in the lower half there |
+| `overfitting` | Does the best variant stay good on data that did not pick it? | it usually ranks in the lower half there and often loses money |
 
 The exit code is `1` when any check fails, so it can gate a pipeline. Details and limits: [docs/validation.md](docs/validation.md).
 
@@ -66,12 +66,12 @@ A classic moving-average crossover, profitable over the whole demo history, does
 |---|---|---|
 | causality | PASS | decisions never depended on later data (8 cut points, data removed and altered) |
 | costs | PASS | still profitable with doubled costs (+34.6%, +41.3% as configured) |
-| fill_detail | PASS | no stop or target: results do not depend on the order of prices inside a bar |
+| fill_detail | N/A | no stop or target: nothing depends on the order of prices inside a bar |
 | random_timing | FAIL | 10.3% of random timings do as well (Sharpe 0.33, random median -0.05) |
 | perturbed_prices | PASS | Sharpe stays positive on 100% of 200 noisy histories (median 0.40, 5% worst 0.13) |
 | out_of_sample | FAIL | from 2023-10-17: no positive risk-adjusted return (Sharpe -0.42 against -1.20) |
 | deflated_sharpe | FAIL | 66.2% probability of beating what luck gives over 20 combination(s), before 2023-10-17 |
-| overfitting | FAIL | the variant chosen on half the data ranks in the lower half of the other in 60% of 924 splits (20 variants) |
+| overfitting | FAIL | the variant chosen on half the data ranks in the lower half of the other in 60% of 924 splits, and loses money there in 31% (20 variants) |
 
 **Verdict: REJECTED** (failed: random_timing, out_of_sample, deflated_sharpe, overfitting)
 
@@ -127,16 +127,34 @@ class HalfAndHalf(MultiStrategy):
         return {symbol: 0.5 for symbol in bars}    # scaled down if the sizes add up to more than 1
 ```
 
-`backproof backtest -s CrossMomentum --symbols DEMO_A DEMO_B DEMO_C`, and the same with `validate`, which checks causality,
-costs, random timing and the later data. On the demo data, which was generated with slowly drifting trends that a momentum rule
+`backproof backtest -s CrossMomentum --symbols DEMO_A DEMO_B DEMO_C`, and the same with `validate`, which applies the same battery
+(seven checks apply without stops, perturbing each market independently, and counting the `grid` for the deflated Sharpe ratio and overfitting). On the demo data, which was generated with slowly drifting trends that a momentum rule
 can pick up, so the very large figure below says nothing about real markets:
 
 **CrossMomentum on DEMO_A, DEMO_B, DEMO_C**, 2019-01-01 to 2025-11-04
 
 |  | Total return | Per year | Sharpe | Sortino | Max drawdown | Trades |
 |---|---|---|---|---|---|---|
-| CrossMomentum | +5128.0% | +78.2% | 1.33 | 2.07 | -47% | 62 |
+| CrossMomentum | +5128.0% | +78.3% | 1.33 | 2.07 | -47% | 62 |
 | Equal weights, held | +281.7% | +21.6% | 0.67 | 0.99 | -45% | 3 |
+
+And the same strategy under `validate`. Nothing rejects it on this made-up data, but note the warning: which parameters you
+pick tells little.
+
+**Validation of CrossMomentum on DEMO_A, DEMO_B, DEMO_C**, 2019-01-01 to 2025-11-04, parameters {'lookback': 60, 'every': 20}
+
+| Check | Result | What was found |
+|---|---|---|
+| causality | PASS | decisions never depended on later data |
+| costs | PASS | +5128.0% as configured, +4663.7% with doubled costs |
+| fill_detail | N/A | stops and targets are not supported on several markets |
+| random_timing | PASS | 0.3% of random timings do as well (Sharpe 1.33, random median 0.11) |
+| perturbed_prices | PASS | Sharpe stays positive on 100% of 200 noisy histories (median 1.23) |
+| out_of_sample | PASS | from 2023-10-17: Sharpe 0.91 against 0.32 for equal weights held |
+| deflated_sharpe | PASS | 99.3% probability of beating what luck gives over 6 combination(s), before 2023-10-17 |
+| overfitting | WARN | the variant chosen on half the data ranks in the lower half of the other in 77% of 924 splits, and loses money there in 1% (6 variants): picking one tells little, but the choice rarely loses, as when variants perform alike |
+
+**Verdict: NOT REJECTED**
 
 ## Volatility and hedging
 
@@ -200,10 +218,9 @@ plus a few quantitative tools. It shares no code with Freqtrade.
 ## Limits
 
 - Fills inside a bar are only as good as the finest data given; no order book.
-- Sharpe, volatility and yearly returns assume the market trades every day, around the clock. For stocks or other session
-  markets set `periods_per_year` to 252 for daily bars; intraday session data is still annualised as 24 hours a day and
-  overstates them. Pass/fail decisions barely depend on it.
-- Strategies on several markets have four checks instead of eight, no parameter search, no stops and no web page entry yet.
+- Ratios are annualised by counting the bars per year in your dates (about 365 for crypto, 261 for weekdays without holidays,
+  the real count for session data). A user directory created before 0.5 contains `"periods_per_year": 365`: set it to `"auto"`.
+- Strategies on several markets have no parameter search command, no stops and no web page entry yet.
 - Short positions pay no borrowing or funding cost.
 - Constant fee and slippage, no market impact.
 - Data you download comes from the providers' public interfaces and is subject to their terms.

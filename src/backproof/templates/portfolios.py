@@ -8,6 +8,7 @@ class CrossMomentum(MultiStrategy):
     """Holds the market that rose most over `lookback` bars, if it rose at all; re-chosen every `every` bars."""
 
     params = {"lookback": 60, "every": 20}
+    grid = {"lookback": [20, 60, 120], "every": [5, 20]}
 
     def setup(self):
         self.history = {}

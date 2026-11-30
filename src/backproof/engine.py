@@ -18,10 +18,17 @@ Result = namedtuple("Result", "equity targets trades fees stops takes ambiguous"
 DAY = pd.Timedelta(days=1)
 
 
-def periods_per_year(prices, days=365):
-    """Bars per year: `days` trading days, times the number of bars in a day for intraday data."""
+def periods_per_year(prices, days="auto"):
+    """Bars per year, used to annualise ratios.
+
+    "auto" counts them from the dates: about 365 for a market open every day, 261 for weekdays, and the real number of bars
+    for intraday session data. A number is the trading days per year, multiplied by the bars in a day for intraday data.
+    """
     if len(prices) < 2:
-        return days
+        return 365.25 if days == "auto" else days
+    if days == "auto":
+        span = (prices.index[-1] - prices.index[0]) / pd.Timedelta(days=365.25)
+        return float((len(prices) - 1) / span)
     step = prices.index.to_series().diff().median()
     return days * max(int(round(DAY / step)), 1) if step < DAY else days * min(DAY / step, 1)
 
@@ -131,7 +138,7 @@ def returns(equity):
     return equity.pct_change().replace([np.inf, -np.inf], np.nan).dropna()
 
 
-def metrics(equity, periods=365):
+def metrics(equity, periods=365.25):
     r = returns(equity)
     years = max(len(r), 1) / periods
     total = equity.iloc[-1] / equity.iloc[0] - 1

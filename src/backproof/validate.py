@@ -95,7 +95,7 @@ class Replay(Strategy):
 def fill_detail(cls, params, prices, config, detail):
     """Does the sign of the result depend on guessing what happened first inside a bar?"""
     if not (cls.stop_loss or cls.take_profit):
-        return check("fill_detail", "pass", "no stop or target: results do not depend on the order of prices inside a bar")
+        return check("fill_detail", "n/a", "no stop or target: nothing depends on the order of prices inside a bar")
     runs = {"stop_first": engine.run(prices, cls(**params), **costs(config)),
             "target_first": engine.run(prices, cls(**params), take_first=True, **costs(config))}
     if detail is not None:
@@ -177,6 +177,21 @@ def out_of_sample(cls, params, prices, config):
                  sharpe=mine["sharpe"], buy_and_hold=hold["sharpe"])
 
 
+def judge_deflated(mine, sharpes, config, periods, trials, cut, declared):
+    """`mine`: returns of the validated parameters before the split; `sharpes`: per-bar Sharpe ratio of every variant."""
+    if mine.std() <= 1e-12:
+        return check("deflated_sharpe", "fail", "never takes a position before the split", trials=trials)
+    if len(sharpes) > 1:
+        probability, bar = stats.deflated_sharpe(mine, sharpes)
+    else:  # a single trial: probability that the true Sharpe ratio is above zero
+        probability, bar = stats.deflated_sharpe(mine, [-1e-12, 1e-12])
+    ok = probability >= config["validate"]["min_deflated_sharpe"]
+    return check("deflated_sharpe", "pass" if ok else "fail",
+                 f"{probability:.1%} probability of beating what luck gives over {trials} combination(s), before {cut:%Y-%m-%d}"
+                 + ("" if declared else " (no grid declared: trials you ran elsewhere are not counted)"),
+                 probability=probability, luck_sharpe=float(bar * np.sqrt(periods)), trials=trials)
+
+
 def deflated(cls, params, prices, config):
     """Corrects the in-sample Sharpe ratio for the number of parameter combinations that could have been tried."""
     cut, periods = split_point(prices, config), periods_of(prices, config)
@@ -184,17 +199,11 @@ def deflated(cls, params, prices, config):
     trials = [s for s in (build(cls, c) for c in combinations(cls.grid, cls.params)) if s is not None]
     sharpes = [engine.metrics(engine.run(train, s, **costs(config)).equity, periods)["sharpe"] / np.sqrt(periods) for s in trials]
     mine = engine.returns(engine.run(train, cls(**params), **costs(config)).equity)
-    if mine.std() <= 1e-12:
-        return check("deflated_sharpe", "fail", "never takes a position before the split", trials=len(trials))
-    if len(sharpes) > 1:
-        probability, bar = stats.deflated_sharpe(mine, sharpes)
-    else:  # a single trial: probability that the true Sharpe ratio is above zero
-        probability, bar = stats.deflated_sharpe(mine, [-1e-12, 1e-12])
-    ok = probability >= config["validate"]["min_deflated_sharpe"]
-    return check("deflated_sharpe", "pass" if ok else "fail",
-                 f"{probability:.1%} probability of beating what luck gives over {len(trials)} combination(s), before {cut:%Y-%m-%d}"
-                 + ("" if cls.grid else " (no grid declared: trials you ran elsewhere are not counted)"),
-                 probability=probability, luck_sharpe=float(bar * np.sqrt(periods)), trials=len(trials))
+    return judge_deflated(mine, sharpes, config, periods, len(trials), cut, bool(cls.grid))
+
+
+def clean_returns(equity):
+    return equity.pct_change().fillna(0).replace([np.inf, -np.inf], 0).to_numpy()[1:]
 
 
 def variant_returns(cls, prices, config):
@@ -203,25 +212,36 @@ def variant_returns(cls, prices, config):
     for params in combinations(cls.grid, cls.params):
         strategy = build(cls, params)
         if strategy is not None:
-            equity = engine.run(prices, strategy, **costs(config)).equity
-            columns.append(equity.pct_change().fillna(0).replace([np.inf, -np.inf], 0).to_numpy()[1:])
+            columns.append(clean_returns(engine.run(prices, strategy, **costs(config)).equity))
             used.append(params)
     return np.column_stack(columns) if columns else np.empty((0, 0)), used
+
+
+def judge_overfitting(returns, variants, config):
+    """Fails only when choosing tells little AND the chosen variant often loses on the data that did not choose it.
+
+    A high probability of overfitting alone also happens when all variants perform alike: then the choice does not matter.
+    """
+    blocks = config["validate"]["blocks"]
+    if variants < 2 or len(returns) < blocks * 10:
+        return check("overfitting", "warn", "not enough variants or data to measure the probability of overfitting")
+    found = overfit.pbo(returns, blocks)
+    limit, tolerated = config["validate"]["max_overfit_probability"], config["validate"]["max_unseen_loss"]
+    unreliable, losing = found["pbo"] >= limit, found["share_unseen_loss"] >= tolerated
+    status = "fail" if unreliable and losing else "warn" if losing or found["pbo"] >= limit / 2 else "pass"
+    text = (f"the variant chosen on half the data ranks in the lower half of the other in {found['pbo']:.0%} of {found['splits']} splits, "
+            f"and loses money there in {found['share_unseen_loss']:.0%} ({variants} variants)")
+    if unreliable and not losing:
+        text += ": picking one tells little, but the choice rarely loses, as when variants perform alike"
+    return check("overfitting", status, text, **found)
 
 
 def overfitting(cls, prices, config):
     """Does choosing the best variant on part of the data tell anything about the rest?"""
     if not cls.grid:
-        return check("overfitting", "warn", "no grid declared: the probability of overfitting cannot be measured")
+        return check("overfitting", "n/a", "no grid declared: there is no choice among variants to test")
     returns, used = variant_returns(cls, prices, config)
-    blocks = config["validate"]["blocks"]
-    if len(used) < 2 or len(returns) < blocks * 10:
-        return check("overfitting", "warn", "not enough variants or data to measure the probability of overfitting")
-    found = overfit.pbo(returns, blocks)
-    limit = config["validate"]["max_overfit_probability"]
-    status = "fail" if found["pbo"] >= limit else "warn" if found["pbo"] >= limit / 2 else "pass"
-    return check("overfitting", status, f"the variant chosen on half the data ranks in the lower half of the other in {found['pbo']:.0%} "
-                 f"of {found['splits']} splits ({len(used)} variants)", **found)
+    return judge_overfitting(returns, len(used), config)
 
 
 def validate(cls, prices, config, params=None, detail=None):

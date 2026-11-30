@@ -200,8 +200,8 @@ def run_validate(a, ws):
         symbol, prices = prices_of(ws, a)
         out = validate.validate(cls, prices, ws.config, params, detail_of(ws, a))
     out["symbol"] = symbol
-    mark = {"pass": "PASS", "fail": "FAIL", "warn": "WARN", "skipped": "SKIP"}
-    text = (f"**Validation of {cls.__name__} on {symbol}**, {out['start']} to {out['end']}, parameters {out['params'] or 'none'}\n\n"
+    mark = {"pass": "PASS", "fail": "FAIL", "warn": "WARN", "skipped": "SKIP", "n/a": "N/A"}
+    text = (f"**Validation of {cls.__name__} on {', '.join(a.symbols) if a.symbols else symbol}**, {out['start']} to {out['end']}, parameters {out['params'] or 'none'}\n\n"
             + report.table(["Check", "Result", "What was found"], [(c["check"], mark[c["status"]], c["summary"]) for c in out["checks"]])
             + f"\n\n**Verdict: {out['verdict'].upper()}**" + (f" (failed: {', '.join(out['failed'])})" if out["failed"] else "")
             + "\n\nNot being rejected does not show that the strategy will make money.")

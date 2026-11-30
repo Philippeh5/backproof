@@ -42,7 +42,7 @@ def test_command_prints_json_and_text(home, args):
 
 def test_validate_several_markets_from_the_command_line(home):
     code, out = run(home, "validate", "-s", "CrossMomentum", "--symbols", "DEMO_A", "DEMO_B", "DEMO_C", "--json")
-    assert code in (0, 1) and len(json.loads(out)["checks"]) == 4, out
+    assert code in (0, 1) and len(json.loads(out)["checks"]) == 8, out
 
 
 def test_validate_exit_code_follows_the_verdict(home):

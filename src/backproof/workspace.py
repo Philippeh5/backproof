@@ -11,10 +11,10 @@ DEFAULTS = {
     "cash": 10000.0,
     "fee": 0.001,
     "slippage": 0.0005,
-    "periods_per_year": 365,
+    "periods_per_year": "auto",
     "seed": 0,
     "validate": {"split": 0.7, "random_runs": 300, "perturbations": 200, "noise": 0.25, "cut_points": 8,
-                 "max_p_value": 0.05, "blocks": 12, "max_overfit_probability": 0.5, "min_positive_perturbations": 0.8, "min_deflated_sharpe": 0.95},
+                 "max_p_value": 0.05, "blocks": 12, "max_overfit_probability": 0.5, "max_unseen_loss": 0.2, "min_positive_perturbations": 0.8, "min_deflated_sharpe": 0.95},
 }
 
 
@@ -37,6 +37,9 @@ class Workspace:
         if unknown:
             raise UsageError(f"unknown settings in {CONFIG}: {', '.join(sorted(unknown))}")
         self.config = {**DEFAULTS, **given, "validate": {**DEFAULTS["validate"], **given.get("validate", {})}}
+        periods = self.config["periods_per_year"]
+        if periods != "auto" and not (isinstance(periods, (int, float)) and not isinstance(periods, bool) and periods > 0):
+            raise UsageError(f'{CONFIG}: periods_per_year is "auto" or a positive number of trading days per year')
         self.strategies = self.root / "strategies"
         self.data = self.root / "data"
         self.results = self.root / "results"

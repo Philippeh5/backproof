@@ -51,9 +51,14 @@ def test_no_reentry_until_the_answer_changes():
 
 
 def test_annualisation_follows_the_bar_size():
-    assert engine.periods_per_year(make_prices([1, 2, 3])) == 365
-    assert engine.periods_per_year(BOTH) == 365 * 24
+    assert engine.periods_per_year(make_prices(range(1, 800))) == pytest.approx(365.25)
+    assert engine.periods_per_year(BOTH) == pytest.approx(365.25 * 24)
     assert engine.periods_per_year(BOTH, 252) == 252 * 24
+    weekdays = make_prices(range(1, 1000)).set_axis(pd.bdate_range("2020-01-01", periods=999))
+    assert engine.periods_per_year(weekdays) == pytest.approx(261, rel=0.005)
+    session = pd.DatetimeIndex([d + pd.Timedelta(hours=h) for d in pd.bdate_range("2023-01-02", periods=260) for h in range(9, 16)])
+    hourly_stock = make_prices(range(1, len(session) + 1)).set_axis(session)
+    assert engine.periods_per_year(hourly_stock) == pytest.approx(261 * 7, rel=0.01)  # not 365 x 24
 
 
 def bracket(targets, stop=0.05, take=0.05):
@@ -91,7 +96,7 @@ def test_a_plain_loser_is_not_blamed_on_the_fill_model(quick):
     falling = hourly([(100, 100, 100, 100), (100, 101, 90, 92), (92, 93, 91, 92)])
     found = validate.fill_detail(bracket([1, 1, 1]), {}, falling, quick, None)
     assert found["status"] == "pass" and max(found["returns"].values()) < 0
-    assert validate.fill_detail(bracket([1, 1, 1], None, None), {}, falling, quick, None)["status"] == "pass"
+    assert validate.fill_detail(bracket([1, 1, 1], None, None), {}, falling, quick, None)["status"] == "n/a"
 
 
 def test_fill_check_needs_detail_that_covers_the_bars(ws, quick):

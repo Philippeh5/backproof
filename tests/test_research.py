@@ -33,7 +33,7 @@ def test_pbo_refuses_meaningless_inputs(shape, blocks):
 def test_validate_reports_overfitting(ws, quick):
     prices = data.load(ws, "DEMO_A")
     assert validate.overfitting(strategy.get(ws, "SmaCross"), prices, quick)["check"] == "overfitting"
-    assert validate.overfitting(strategy.get(ws, "BuyAndHold"), prices, quick)["status"] == "warn"
+    assert validate.overfitting(strategy.get(ws, "BuyAndHold"), prices, quick)["status"] == "n/a"
 
 
 # ---------- cointegration, checked against statsmodels ----------
