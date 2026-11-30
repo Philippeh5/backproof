@@ -8,7 +8,7 @@ from collections import namedtuple
 import numpy as np
 import pandas as pd
 
-from backproof import engine
+from backproof import data, engine
 from backproof.quant import stats
 from backproof.strategy import Strategy
 from backproof.workspace import UsageError
@@ -24,7 +24,7 @@ class MultiStrategy(Strategy):
     multi = True
 
     def on_bars(self, date, bars):
-        raise NotImplementedError
+        raise UsageError(f"{type(self).__name__} has no on_bars method")
 
     def on_bar(self, bar):
         raise UsageError(f"{type(self).__name__} trades several markets: pass --symbols A B C")
@@ -32,6 +32,7 @@ class MultiStrategy(Strategy):
 
 def align(frames):
     """Common dates of several price tables."""
+    data.check_together(frames)
     index = None
     for frame in frames.values():
         index = frame.index if index is None else index.intersection(frame.index)

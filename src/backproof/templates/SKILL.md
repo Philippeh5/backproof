@@ -12,7 +12,7 @@ Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says whic
 
 | Goal | Command |
 |---|---|
-| Set up | `backproof init DIR` (synthetic demo data: `DEMO_A`, `DEMO_B`; download real data before drawing any conclusion) |
+| Set up | `backproof init DIR` (synthetic demo data: `DEMO_A`, `DEMO_B`, `DEMO_C`; download real data before drawing any conclusion) |
 | Discover | `backproof list-strategies`, `backproof list-data`, `backproof COMMAND --help` |
 | Write a strategy | `backproof new-strategy MyIdea`, then edit `strategies/myidea.py` |
 | Data | `backproof download-data BTCUSDT ETHUSDT --start 2019-01-01`, or drop a CSV (date,open,high,low,close,volume) in `data/` |
@@ -21,7 +21,7 @@ Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says whic
 | Search parameters | `backproof optimize -s MyIdea`, `backproof walk-forward -s MyIdea` |
 | Intraday | `download-data X --interval 1h` (file `X-1h`), `--detail X-1m` on `backtest` and `validate` to replay stops |
 | Models | `backproof ml --models ridge logistic` (walk-forward, purged); a p-value above 5% means no timing skill shown |
-| Choice among variants | `overfit -s X` (probability of overfitting; 50% or more means the choice is worthless) |
+| Choice among variants | `overfit -s X` (probability of overfitting; read it with the share of splits that then lose: `validate` fails only when both are high) |
 | Model stability | `ml-cv` (purged cross-validation; not a trading simulation) |
 | Several markets | `backtest -s X --symbols A B C`, `validate` (seven checks apply, `fill_detail` is n/a), `optimize`, `walk-forward`, `overfit` the same; no stops |
 | Tools | `price`, `iv`, `surface`, `hedge`, `garch`, `pairs A B`, `cointegration A B`, `portfolio A B C`, `var`, `regimes` |
@@ -32,7 +32,13 @@ Reports are written to `DIR/results/` (JSON, Markdown, PNG).
 ## Behaviour worth knowing
 
 - After a stop or target the engine stays flat until `on_bar` returns a different value than before.
-- `--detail` must be finer data of the same market covering 90% of the bars; anything else is refused.
+- `--detail` must be finer data from the same source, covering 90% of the bars and reproducing their high and low; anything
+  else is refused.
+- Windows count bars, not days. `walk-forward` leaves out the latest bars that do not fill a window and reports `unused_bars`.
+- `--end` includes that day in analyses, and stops before it in `download-data`.
+- Markets compared bar by bar need the same bar length.
+- Settings in `backproof.json` outside their range are refused.
+- A Sortino ratio of 0.00 can also mean that no bar lost money.
 - `download-data` merges with an existing file; it never shortens it.
 - A run with non-default dates, parameters or costs writes its own report file (a short code is appended).
 - Raise `ValueError` in `setup()` for parameter values that make no sense, so that searches skip them.
@@ -43,4 +49,4 @@ Reports are written to `DIR/results/` (JSON, Markdown, PNG).
 - Report the verdict of `validate` with the backtest figure, never the figure alone. "Not rejected" is not "profitable".
 - Do not tune a strategy until `validate` passes and then present it as tested: every retry uses the unseen data. Say how many
   variants were tried.
-- Short positions ignore borrowing and funding costs; fills are at the next open of daily bars. Mention it when it matters.
+- Short positions ignore borrowing and funding costs; fills are at the open of the next bar. Mention it when it matters.

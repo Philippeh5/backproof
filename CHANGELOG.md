@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0
+Fixes found by a second first-time user. **Some input accepted before is now refused.**
+- Markets with different bar lengths, or few common timestamps, are no longer joined (it let a close from later in the day
+  enter a decision).
+- `backproof.json` values are checked: for example `cut_points: 0` switched the look-ahead check off and still showed PASS.
+- `--detail` must reproduce the high and low of the bars: data with parts missing or shifted prices was accepted.
+- `pairs`, `portfolio` and `walk-forward` total returns include the first traded bar; their figures change slightly.
+- A strategy name defined in two files is refused instead of running the first one.
+- Refused with a message: impossible option inputs, negative stops or targets, infinite prices, negative volume, bad ports,
+  files that are not option quotes, strategies without `on_bar` or returning text.
+- One unreadable data file no longer breaks `list-data` or the web page; a partly failed download says what was saved.
+- `walk-forward` reports the bars it leaves out; `var` speaks of bars; argument errors honour `--json`.
+
 ## 0.7.0
 Fixes found by a first-time user.
 - `--detail` is refused when it is not finer, covers less than 90% of the bars, or is another market (it was accepted).

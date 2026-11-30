@@ -65,6 +65,7 @@ def walk_forward(cls, prices, config, train=730, test=180, metric="sharpe"):
         windows.append({"from": str(first.date()), "to": str(clock(history).index[-1].date()), "params": best["params"],
                         "train_sharpe": best["sharpe"], "test_return": float(result.equity.iloc[-1] / result.equity.iloc[0] - 1)})
     joined = pd.concat(pieces)
-    equity = config["cash"] * (1 + joined).cumprod()
-    return {"strategy": cls.__name__, "train_bars": train, "test_bars": test, "windows": windows,
+    equity = engine.compound(config["cash"], joined, dates[train])
+    unused = len(dates) - train - len(windows) * test
+    return {"strategy": cls.__name__, "train_bars": train, "test_bars": test, "windows": windows, "unused_bars": unused, "unused_from": str(dates[-unused].date()) if unused else None,
             "unseen": engine.metrics(equity, periods_of(clock(prices), config))}, equity

@@ -4,6 +4,7 @@ Loading a strategy file EXECUTES it. Only load files you wrote or have read.
 """
 import importlib.util
 import inspect
+import math
 import re
 import sys
 
@@ -25,6 +26,10 @@ class Strategy:
             raise UsageError(f"{type(self).__name__} has no parameter {', '.join(sorted(unknown))}; it has: {', '.join(self.params) or 'none'}")
         self.p = {**self.params, **overrides}
         self.setup()
+        for name in ("stop_loss", "take_profit"):
+            level = getattr(self, name)
+            if level is not None and not (math.isfinite(level) and level >= 0):
+                raise ValueError(f"{name} is a fraction of the entry price such as 0.05, or None; got {level}")
 
     def setup(self):
         """Create the state of a fresh run (windows, counters)."""
@@ -35,12 +40,14 @@ class Strategy:
 
     def on_bar(self, bar):
         """Return the exposure wanted after this finished bar: -1 to 1."""
-        raise NotImplementedError
+        raise UsageError(f"{type(self).__name__} has no on_bar method")
 
 
-def load_all(ws):
-    """{name: class} from every .py file in the strategies folder, plus the files that failed to load."""
-    found, errors = {}, {}
+def load_all(ws, twice=None):
+    """{name: class} from every .py file in the strategies folder, plus the files that failed to load.
+
+    `twice`, if given, receives {name: [files]} for the names defined more than once."""
+    found, errors, where = {}, {}, {}
     for path in sorted(ws.strategies.glob("*.py")):
         module_name = f"backproof_user_{path.stem}"
         try:
@@ -54,14 +61,19 @@ def load_all(ws):
         for name, obj in inspect.getmembers(module, inspect.isclass):
             if issubclass(obj, Strategy) and obj.__module__ == module_name:
                 if name in found:
-                    errors[path.name] = f"duplicate strategy name {name}, ignored"
+                    errors[path.name] = f"strategy name {name} is already used in {where[name]}: rename one of them"
+                    if twice is not None:
+                        twice.setdefault(name, [where[name]]).append(path.name)
                 else:
-                    found[name] = obj
+                    found[name], where[name] = obj, path.name
     return found, errors
 
 
 def get(ws, name):
-    found, errors = load_all(ws)
+    twice = {}
+    found, errors = load_all(ws, twice)
+    if name in twice:
+        raise UsageError(f"{name} is defined in {' and '.join(twice[name])}: rename one, so that it is clear which one runs")
     if name not in found:
         extra = "".join(f"\n  {file}: {why}" for file, why in errors.items())
         raise UsageError(f"unknown strategy {name!r}. Available: {', '.join(found) or 'none'}{extra}")

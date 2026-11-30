@@ -36,8 +36,10 @@ class App:
     def overview(self):
         code, listed = self.command("list-strategies")
         reports = sorted(self.ws.results.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True) if self.ws.results.is_dir() else []
-        return {"directory": str(self.ws.root), "strategies": listed.get("strategies", []), "errors": listed.get("errors", {}),
-                "data": data.listing(self.ws), "default_symbol": self.ws.config["symbol"], "models": list(ml.MODELS),
+        unreadable = {}
+        files = data.listing(self.ws, unreadable)
+        return {"directory": str(self.ws.root), "strategies": listed.get("strategies", []), "errors": {**listed.get("errors", {}), **unreadable},
+                "data": files, "default_symbol": self.ws.config["symbol"], "models": list(ml.MODELS),
                 "reports": [p.stem for p in reports[:200]]}
 
     def arguments(self, body):

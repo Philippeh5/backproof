@@ -23,10 +23,15 @@ class MyStrategy(Strategy):
     take_profit = 0.02    # leave 2% in favour
 ```
 
+The levels may also be set in `setup()` from parameters (`self.stop_loss = self.p["stop"]`), so that `optimize` can search
+them. `None` or 0 switches a level off; a negative one is refused.
+
 After a stop or target the engine stays flat until `on_bar` returns a different value than before. A gap beyond a stop fills at
 the open. The entry price of a position is its first fill.
 
 ## Orders
+
+A return value that is not a finite number (`None`, `nan`) counts as 0, flat; values beyond -1 and 1 are cut to them.
 
 An order is sent only when the returned value changes, and filled at the next bar's open. The position is not rebalanced in
 between.

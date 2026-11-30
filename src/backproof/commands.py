@@ -1,6 +1,7 @@
 """One function per command: returns (data, markdown text, exit code)."""
 import hashlib
 import json
+import sys
 
 import numpy as np
 import pandas as pd
@@ -135,12 +136,24 @@ def list_strategies(a, ws):
 
 
 def list_data(a, ws):
-    rows = data.listing(ws)
-    return rows, report.table(["Symbol", "Bars", "First", "Last"], [tuple(r.values()) for r in rows]), 0
+    errors = {}
+    rows = data.listing(ws, errors)
+    text = report.table(["Symbol", "Bars", "First", "Last"], [tuple(r.values()) for r in rows])
+    for name, why in errors.items():
+        print(f"warning: {name} could not be read: {why}", file=sys.stderr)
+    return rows, text, 0
 
 
 def download_data(a, ws):
-    rows = [data.download(ws, s, a.start, a.interval, a.end) for s in a.symbols]
+    rows, failed = [], []
+    for symbol in a.symbols:
+        try:
+            rows.append(data.download(ws, symbol, a.start, a.interval, a.end))
+        except UsageError as e:
+            failed.append(f"{symbol}: {e}")
+    if failed:
+        saved = ", ".join(r["symbol"] for r in rows) or "nothing"
+        raise UsageError("; ".join(failed) + f" (saved: {saved})")
     text = report.table(["Symbol", "Bars", "First", "Last", "Kept from the earlier file"], [tuple(r.values()) for r in rows])
     return rows, text, 0
 
@@ -164,13 +177,16 @@ def backtest(a, ws):
     mine, reference = engine.metrics(result.equity, periods), engine.metrics(hold.equity, periods)
     name = key_for(ws, a, f"backtest_{cls.__name__}_{symbol}")
     picture = report.lines(ws, name, {cls.__name__: result.equity, "Buy and hold": hold.equity}, f"{symbol}: equity", log=bool((result.equity > 0).all()))
+    levels = instance(cls, params)
+    has_levels = bool(levels.stop_loss or levels.take_profit)
     out = {"strategy": cls.__name__, "params": {**cls.params, **params}, "symbol": symbol, "start": str(prices.index[0].date()),
            "end": str(prices.index[-1].date()), "metrics": mine, "trades": result.trades, "fees": result.fees, "buy_and_hold": reference, "plot": picture,
            "stops": result.stops, "targets_reached": result.takes, "ambiguous_bars": result.ambiguous, "detail": a.detail}
     text = (f"**{cls.__name__} on {symbol}**, {out['start']} to {out['end']}, fee {ws.config['fee']:.2%} and slippage {ws.config['slippage']:.2%}\n\n"
             + report.table(report.METRIC_HEADERS, [report.metric_row(cls.__name__, mine, result.trades), report.metric_row("Buy and hold", reference, hold.trades)])
             + (f"\n\n{result.stops} stops and {result.takes} targets; {result.ambiguous} bars reached both and were counted as stops."
-               if result.stops or result.takes or getattr(cls, "stop_loss", None) or getattr(cls, "take_profit", None) else "")
+               if has_levels else "")
+            + ("\n\nThis strategy has no stop or target: --detail changes nothing." if detail is not None and not has_levels else "")
             + f"\n\nA backtest alone proves little: `backproof validate -s {cls.__name__}`")
     out["report"] = report.save(ws, name, out, text)
     return out, text, 0
@@ -216,6 +232,8 @@ def run_walk_forward(a, ws):
     text = (f"**{cls.__name__} on {label}**, parameters re-chosen on {a.train} bars, traded on the next {a.test}\n\n"
             + report.table(["From", "To", "Parameters", "Sharpe when chosen", "Return afterwards"],
                            [(w["from"], w["to"], w["params"], f"{w['train_sharpe']:.2f}", report.percent(w["test_return"])) for w in out["windows"]])
+            + (f"\n\nThe last {out['unused_bars']} bars (from {out['unused_from']}) are left out: they do not fill a window of {a.test}."
+               if out["unused_bars"] else "")
             + "\n\nOnly unseen periods:\n\n" + report.table(report.METRIC_HEADERS, [report.metric_row("Walk-forward", out["unseen"])]))
     out["report"] = report.save(ws, key, out, text)
     return out, text, 0
@@ -241,9 +259,16 @@ def run_validate(a, ws):
     return out, text, 1 if out["failed"] else 0
 
 
+def option_inputs(**values):
+    for name, value in values.items():
+        if not np.isfinite(value) or (value <= 0 and name != "rate"):
+            raise UsageError(f"--{name} must be a {'finite' if name == 'rate' else 'positive'} number")
+
+
 def price(a):
-    if min(a.spot, a.strike, a.days, a.vol) <= 0:
-        raise UsageError("spot, strike, days and vol must be positive")
+    option_inputs(spot=a.spot, strike=a.strike, days=a.days, vol=a.vol, rate=a.rate)
+    if a.vol > 20:
+        raise UsageError(f"--vol {a.vol:g} means {a.vol:.0%}: write 0.6 for 60% (at most 20)")
     t = a.days / 365
     exact = float(options.bs_price(a.spot, a.strike, t, a.rate, a.vol, a.type))
     simulated, error = options.mc_price_control(a.spot, a.strike, t, a.rate, a.vol, a.type)
@@ -255,8 +280,11 @@ def price(a):
 
 
 def implied(a):
-    if min(a.spot, a.strike, a.days, a.premium) <= 0:
-        raise UsageError("premium, spot, strike and days must be positive")
+    option_inputs(premium=a.premium, spot=a.spot, strike=a.strike, days=a.days, rate=a.rate)
+    discounted = a.strike * np.exp(-a.rate * a.days / 365)
+    floor = max((a.spot - discounted) if a.type == "call" else (discounted - a.spot), 0)
+    if a.premium <= floor * (1 + 1e-9):
+        raise UsageError(f"a premium of {a.premium:g} is not above the value without any volatility ({floor:g}): it determines none")
     vol = options.implied_vol(a.premium, a.spot, a.strike, a.days / 365, a.rate, a.type)
     if vol is None:
         raise UsageError("no volatility between 1% and 500% gives this premium")
@@ -267,7 +295,13 @@ def surface(a, ws):
     path = ws.data / a.file
     if path.parent != ws.data or not path.is_file():
         raise UsageError(f"no file {a.file} in {ws.data}: `backproof download-options`")
-    chain = pd.read_csv(path)
+    try:
+        chain = pd.read_csv(path)
+    except ValueError as e:
+        raise UsageError(f"{a.file}: {e}") from None
+    needed = ["instrument_name", "bid_price", "ask_price", "mark_iv", "underlying_price", "creation_timestamp"]
+    if any(c not in chain.columns for c in needed):
+        raise UsageError(f"{a.file} is not a file of option quotes: it needs the columns {', '.join(needed)}")
     points = options.smile_points(chain)
     if not len(points):
         raise UsageError("no usable out-of-the-money quote in this file")
@@ -283,15 +317,14 @@ def surface(a, ws):
 
 
 def run_pairs(a, ws):
-    first, second = data.load(ws, a.first, a.start, a.end).close, data.load(ws, a.second, a.start, a.end).close
-    both = pd.concat([first, second], axis=1, join="inner").dropna()
+    both = common_closes(ws, a, [a.first, a.second], at_least=2)
     if a.window < 20 or len(both) < a.window + 30:
         raise UsageError(f"need a window of at least 20 and {a.window + 30} common dates ({len(both)} available)")
     if not 0 <= a.exit < a.entry < a.stop:
         raise UsageError("expected 0 <= exit < entry < stop")
     x, y = both.iloc[:, 0], both.iloc[:, 1]
     daily, entries, _ = pairs.backtest(x, y, window=a.window, fee=ws.config["fee"] + ws.config["slippage"], entry=a.entry, exit=a.exit, stop=a.stop)
-    equity = ws.config["cash"] * (1 + daily).cumprod()
+    equity = engine.compound(ws.config["cash"], daily, both.index[0])
     m = engine.metrics(equity, validate.periods_of(both, ws.config))
     key = f"pairs_{a.first}_{a.second}"
     tie = cointegration.engle_granger(x, y) if len(x) >= 60 else None
@@ -316,9 +349,9 @@ def value_at_risk(a, ws):
         for name, forecast in risk.var_forecasts(daily, level, window=a.window).items():
             r, f = daily.iloc[a.window:], forecast.iloc[a.window:]
             hits = int((r < f).sum())
-            rows.append({"level": level, "method": name.replace("365", str(a.window)), "next_day": float(forecast.iloc[-1]), "expected": (1 - level) * len(r),
+            rows.append({"level": level, "method": name.replace("365 days", f"{a.window} bars"), "next_day": float(forecast.iloc[-1]), "expected": (1 - level) * len(r),
                          "breaches": hits, "kupiec_p": risk.kupiec(hits, len(r), level)})
-    text = (f"**{symbol}**: one-day Value at Risk, tested on {len(daily) - a.window} days. A method is doubtful when the p-value is below 0.05.\n\n"
+    text = (f"**{symbol}**: one-bar Value at Risk, tested on {len(daily) - a.window} bars. A method is doubtful when the p-value is below 0.05.\n\n"
             + report.table(["Level", "Method", "Last forecast", "Expected breaches", "Observed", "Kupiec p-value"],
                            [(f"{r['level']:.0%}", r["method"], f"{r['next_day']:.2%}", f"{r['expected']:.0f}", r["breaches"], f"{r['kupiec_p']:.3f}") for r in rows]))
     out = {"symbol": symbol, "results": rows}
@@ -388,12 +421,14 @@ def run_web(a, ws):
     return {"url": url}, "stopped", 0
 
 
-def common_closes(ws, a, symbols):
+def common_closes(ws, a, symbols, at_least=60):
     if len(set(symbols)) != len(symbols):
         raise UsageError("each market once")
-    both = pd.concat([data.load(ws, s, a.start, a.end).close.rename(s) for s in symbols], axis=1, join="inner").dropna()
-    if len(both) < 60:
-        raise UsageError(f"only {len(both)} common dates: 60 are needed")
+    frames = {s: data.load(ws, s, a.start, a.end) for s in symbols}
+    data.check_together(frames)
+    both = pd.concat([f.close.rename(s) for s, f in frames.items()], axis=1, join="inner").dropna()
+    if len(both) < at_least:
+        raise UsageError(f"only {len(both)} common dates: {at_least} are needed")
     return both
 
 
@@ -427,7 +462,7 @@ def run_portfolio(a, ws):
             daily, steps = portfolio.backtest(closes, method, a.window, a.rebalance, ws.config["fee"] + ws.config["slippage"])
         except ValueError as e:
             raise UsageError(str(e)) from None
-        equity = ws.config["cash"] * (1 + daily).cumprod()
+        equity = engine.compound(ws.config["cash"], daily, closes.index[a.window])
         rows.append({"method": method, **engine.metrics(equity, validate.periods_of(closes, ws.config)), "last_weights": steps[-1]["weights"]})
         curves[method], history[method] = equity, steps
     key = "portfolio_" + "_".join(a.symbols)[:60]
@@ -467,7 +502,7 @@ def run_ml_cv(a, ws):
     rows = [mlcv.evaluate(prices, m, ws.config, a.horizon, a.groups, a.test_groups, a.embargo, a.threshold, a.short) for m in a.models]
     out = {"symbol": symbol, "horizon": a.horizon, "groups": a.groups, "test_groups": a.test_groups, "embargo": a.embargo, "results": rows}
     text = (f"**{symbol}**: {a.groups} groups, {a.test_groups} held out at a time, purged, embargo {a.embargo} bars, target {a.horizon} bars ahead\n\n"
-            + report.table(["Model", "Splits", "Histories", "Sharpe: worst", "median", "best", "Histories losing"],
+            + report.table(["Model", "Splits", "Histories", "Sharpe: worst", "median", "best", "Histories with a negative return"],
                            [(r["model"], r["splits"], r["paths"], f"{r['sharpe_worst']:.2f}", f"{r['sharpe_median']:.2f}", f"{r['sharpe_best']:.2f}",
                              f"{r['share_of_paths_losing']:.0%}") for r in rows])
             + "\n\nTraining here may use bars that come after a test group, so this measures stability, not what trading would have earned: "

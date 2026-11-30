@@ -1,5 +1,6 @@
 """The user directory: configuration, strategies, data and results. Nothing is written anywhere else."""
 import json
+import math
 import re
 import shutil
 from importlib import resources
@@ -22,6 +23,35 @@ class UsageError(Exception):
     """Something the user can fix: shown without a traceback, exit code 2."""
 
 
+def _number(low, high, text, low_ok=True, high_ok=True, whole=False):
+    def accepts(value):
+        if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)) or not math.isfinite(value):
+            return False
+        return (value >= low if low_ok else value > low) and (value <= high if high_ok else value < high)
+    return accepts, text
+
+
+_SHARE = _number(0, 1, "a number from 0 to 1")
+RULES = {
+    "symbol": (lambda v: isinstance(v, str) and bool(v), "the name of a data file"),
+    "cash": _number(0, 1e15, "a positive amount", low_ok=False),
+    "fee": _number(0, 0.1, "a fraction per trade from 0 to 0.1 (0.001 means 0.1%)"),
+    "slippage": _number(0, 0.1, "a fraction per trade from 0 to 0.1 (0.0005 means 0.05%)"),
+    "seed": _number(0, 2**32 - 1, "a whole number, 0 or more", whole=True),
+    "validate.split": _number(0, 1, "a number between 0 and 1", low_ok=False, high_ok=False),
+    "validate.random_runs": _number(20, 100_000, "a whole number from 20", whole=True),
+    "validate.perturbations": _number(10, 100_000, "a whole number from 10", whole=True),
+    "validate.noise": _number(0, 5, "a number above 0, at most 5", low_ok=False),
+    "validate.cut_points": _number(1, 1000, "a whole number from 1", whole=True),
+    "validate.max_p_value": _number(0, 1, "a number between 0 and 1", low_ok=False, high_ok=False),
+    "validate.blocks": (lambda v: type(v) is int and 4 <= v <= 16 and v % 2 == 0, "an even whole number from 4 to 16"),
+    "validate.max_overfit_probability": _SHARE,
+    "validate.max_unseen_loss": _SHARE,
+    "validate.min_positive_perturbations": _SHARE,
+    "validate.min_deflated_sharpe": _SHARE,
+}
+
+
 class Workspace:
     def __init__(self, root):
         self.root = Path(root).resolve()
@@ -32,6 +62,8 @@ class Workspace:
             given = json.loads(path.read_text("utf-8"))
         except ValueError as e:
             raise UsageError(f"{path} is not valid JSON: {e}") from None
+        if not isinstance(given, dict) or not isinstance(given.get("validate", {}), dict):
+            raise UsageError(f"{CONFIG} holds an object, and so does its \"validate\" setting")
         unknown = set(given) - set(DEFAULTS)
         unknown |= {f"validate.{k}" for k in set(given.get("validate", {})) - set(DEFAULTS["validate"])}
         if unknown:
@@ -40,6 +72,11 @@ class Workspace:
         periods = self.config["periods_per_year"]
         if periods != "auto" and not (isinstance(periods, (int, float)) and not isinstance(periods, bool) and periods > 0):
             raise UsageError(f'{CONFIG}: periods_per_year is "auto" or a positive number of trading days per year')
+        for key, (accepts, meaning) in RULES.items():
+            group, _, name = key.rpartition(".")
+            value = (self.config[group] if group else self.config)[name]
+            if not accepts(value):
+                raise UsageError(f"{CONFIG}: {key} must be {meaning}, not {value!r}")
         self.strategies = self.root / "strategies"
         self.data = self.root / "data"
         self.results = self.root / "results"

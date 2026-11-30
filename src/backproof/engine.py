@@ -13,6 +13,8 @@ from collections import namedtuple
 import numpy as np
 import pandas as pd
 
+from backproof.workspace import UsageError
+
 Bar = namedtuple("Bar", "date open high low close volume")
 Result = namedtuple("Result", "equity targets trades fees stops takes ambiguous", defaults=(0, 0, 0))
 DAY = pd.Timedelta(days=1)
@@ -116,6 +118,8 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
             cash, units, value = 0.0, 0.0, 0.0
         equity.append(value)
         wanted = strategy.on_bar(bar)  # 3. decide, for tomorrow
+        if isinstance(wanted, (str, bytes)) or (wanted is not None and np.ndim(wanted) != 0):
+            raise UsageError(f"{type(strategy).__name__}.on_bar must return a number between -1 and 1, not {type(wanted).__name__}")
         wanted = 0.0 if wanted is None or not np.isfinite(wanted) else float(np.clip(wanted, -1, 1))
         if start is not None and bar.date < start:
             wanted = 0.0
@@ -127,6 +131,11 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
     if start is not None:
         series, targets = series.loc[start:], targets.loc[start:]
     return Result(series, targets, int(trades), float(paid), int(stops), int(takes), int(ambiguous))
+
+
+def compound(cash, returns, start):
+    """Equity from the returns of consecutive bars, beginning with `cash` at the close of the bar before the first one."""
+    return pd.concat([pd.Series([float(cash)], index=[start]), cash * (1 + returns).cumprod()])
 
 
 def max_drawdown(equity):

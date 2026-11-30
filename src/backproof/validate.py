@@ -176,7 +176,7 @@ def out_of_sample(cls, params, prices, config):
         status, text = "warn", "positive, but below buying and holding"
     else:
         status, text = "pass", "positive and not below buying and holding"
-    return check("out_of_sample", status, f"from {cut:%Y-%m-%d}: {text} (Sharpe {mine['sharpe']:.2f} against {hold['sharpe']:.2f})",
+    return check("out_of_sample", status, f"from {cut:%Y-%m-%d}: {text} (Sharpe {mine['sharpe']:.2f} against {hold['sharpe']:.2f} for buying and holding)",
                  sharpe=mine["sharpe"], buy_and_hold=hold["sharpe"])
 
 

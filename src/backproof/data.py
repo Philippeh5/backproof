@@ -15,6 +15,7 @@ COLUMNS = ["open", "high", "low", "close", "volume"]
 BINANCE = "https://data-api.binance.vision/api/v3/klines?symbol={s}&interval={i}&limit=1000&startTime={t}"
 INTERVALS = ("1m", "5m", "15m", "30m", "1h", "4h", "1d")
 MAX_BARS = 1_000_000
+DETAIL_TOLERANCE = 0.002
 DERIBIT = "https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency={c}&kind=option"
 
 
@@ -32,9 +33,9 @@ def validate_prices(df, name):
         raise UsageError(f"{name}: needs at least two rows with increasing, unique dates")
     values = df[["open", "high", "low", "close"]].apply(pd.to_numeric, errors="coerce")
     volume = pd.to_numeric(df["volume"], errors="coerce")
-    if values.isna().any().any() or (values <= 0).any().any() or volume.isna().any():
-        bad = df.index[(values.isna() | (values <= 0)).any(axis=1) | volume.isna()][0]
-        raise UsageError(f"{name}: prices must be positive numbers and volume a number (first problem: {bad})")
+    wrong = (~np.isfinite(values) | (values <= 0)).any(axis=1) | ~np.isfinite(volume) | (volume < 0)
+    if wrong.any():
+        raise UsageError(f"{name}: prices must be positive numbers and volume a number, not negative (first problem: {df.index[wrong][0]})")
     top, bottom = values[["open", "close"]].max(axis=1), values[["open", "close"]].min(axis=1)
     broken = (values.high < top * (1 - 1e-3)) | (values.low > bottom * (1 + 1e-3))  # 0.1% of room for rounding in vendor files
     if broken.any():
@@ -46,12 +47,12 @@ def check_date(text, option):
     """Only unambiguous dates: YYYY-MM-DD, optionally followed by a time."""
     if text is None:
         return None
+    if not re.match(r"\d{4}-\d{2}-\d{2}($|[ T])", str(text)):
+        raise UsageError(f"{option} {text!r}: write dates as YYYY-MM-DD")
     try:
-        if not re.match(r"\d{4}-\d{2}-\d{2}($|[ T])", str(text)):
-            raise ValueError
         return pd.Timestamp(datetime.fromisoformat(str(text)))
     except ValueError:
-        raise UsageError(f"{option} {text!r}: write dates as YYYY-MM-DD") from None
+        raise UsageError(f"{option} {text!r}: there is no such date (YYYY-MM-DD)") from None
 
 
 def load(ws, symbol, start=None, end=None):
@@ -74,12 +75,13 @@ def load(ws, symbol, start=None, end=None):
         last += pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)  # the whole last day, for intraday data
     df = df.loc[first:last]
     if len(df) < 2:
-        raise UsageError(f"{symbol}: no data between {start} and {end}")
+        raise UsageError(f"{symbol}: fewer than two bars between {start or 'the start'} and {end or 'the end'}")
     return df[COLUMNS].astype(float)
 
 
 def check_detail(prices, detail, name):
-    """Finer data must be finer, cover the bars, and be the same market."""
+    """Finer data must be finer, cover the bars, and reproduce their high and low: otherwise it is another market,
+    shifted prices or data with parts missing."""
     step = prices.index.to_series().diff().median()
     if not detail.index.to_series().diff().median() < step:
         raise UsageError(f"{name} is not finer than the data being tested")
@@ -92,15 +94,49 @@ def check_detail(prices, detail, name):
     gap = float(np.median(np.abs(opened / prices.open.to_numpy()[covered] - 1)))
     if gap > 0.01:
         raise UsageError(f"{name} does not look like the same market: its prices differ by {gap:.0%} at the start of the bars")
+    # reduceat over [start, end) of every covered bar: the pairs are interleaved and only the even results are kept
+    bounds = np.column_stack([starts[covered], ends[covered]]).ravel()
+    high = np.maximum.reduceat(np.append(detail.high.to_numpy(), -np.inf), bounds)[::2]
+    low = np.minimum.reduceat(np.append(detail.low.to_numpy(), np.inf), bounds)[::2]
+    off = np.maximum(np.abs(high / prices.high.to_numpy()[covered] - 1), np.abs(low / prices.low.to_numpy()[covered] - 1))
+    wrong = float((off > DETAIL_TOLERANCE).mean())
+    if wrong > 0.1:
+        raise UsageError(f"{name} does not reproduce the high and low of {wrong:.0%} of the bars (more than {DETAIL_TOLERANCE:.1%} apart, "
+                         "10% of bars allowed): parts are missing, or it comes from another source or price adjustment")
 
 
-def listing(ws):
+def check_together(frames):
+    """Markets that are going to be compared bar by bar need the same bar length and mostly the same timestamps."""
+    steps = {name: f.index.to_series().diff().median() for name, f in frames.items()}
+    if len(set(steps.values())) > 1:
+        raise UsageError("these markets do not have the same bar length (" + ", ".join(f"{n}: {s}" for n, s in steps.items())
+                         + "): their closes would be taken at different moments")
+    first = max(f.index[0] for f in frames.values())
+    last = min(f.index[-1] for f in frames.values())
+    if first > last:
+        raise UsageError("these markets share no period: " + ", ".join(f"{n} runs from {f.index[0]} to {f.index[-1]}" for n, f in frames.items()))
+    inside = [f.index[(f.index >= first) & (f.index <= last)] for f in frames.values()]
+    shared = inside[0]
+    for index in inside[1:]:
+        shared = shared.intersection(index)
+    fewest = min(len(index) for index in inside)
+    if not fewest or len(shared) < 0.9 * fewest:
+        raise UsageError(f"these markets have only {len(shared)} common dates out of {fewest} in the period they share: "
+                         "check that their timestamps mean the same moment")
+
+
+def listing(ws, errors=None):
+    """The price files. Files that cannot be read are skipped and, if `errors` is given, explained there."""
     out = []
     for path in sorted(ws.data.glob("*.csv")):
-        head = pd.read_csv(path, nrows=0).columns
-        if "close" in head:
-            dates = pd.read_csv(path, usecols=["date"]).date
-            out.append({"symbol": path.stem, "rows": len(dates), "first": str(dates.iloc[0]), "last": str(dates.iloc[-1])})
+        try:
+            head = pd.read_csv(path, nrows=0).columns
+            if "close" in head:
+                dates = pd.read_csv(path, usecols=["date"]).date
+                out.append({"symbol": path.stem, "rows": len(dates), "first": str(dates.iloc[0]), "last": str(dates.iloc[-1])})
+        except (ValueError, KeyError, IndexError, OSError) as e:
+            if errors is not None:
+                errors[path.name] = str(e)
     return out
 
 
@@ -122,6 +158,8 @@ def download(ws, symbol, start="2019-01-01", interval="1d", end=None):
         stop = min(now, int(datetime.fromisoformat(end).replace(tzinfo=timezone.utc).timestamp() * 1000)) if end else now
     except ValueError:
         raise UsageError("dates are written YYYY-MM-DD") from None
+    if t >= stop:
+        raise UsageError("--start must be before --end, and in the past")
     rows, requests = [], 0
     while t < stop:
         requests += 1

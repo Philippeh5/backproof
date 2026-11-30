@@ -71,14 +71,15 @@ A classic moving-average crossover, profitable over the whole demo history, does
 | fill_detail | N/A | no stop or target: nothing depends on the order of prices inside a bar |
 | random_timing | FAIL | 10.3% of random timings do as well (Sharpe 0.33, random median -0.05) |
 | perturbed_prices | PASS | Sharpe stays positive on 100% of 200 noisy histories (median 0.40, 5% worst 0.13) |
-| out_of_sample | FAIL | from 2023-10-17: no positive risk-adjusted return (Sharpe -0.42 against -1.20) |
+| out_of_sample | FAIL | from 2023-10-17: no positive risk-adjusted return (Sharpe -0.42 against -1.20 for buying and holding) |
 | deflated_sharpe | FAIL | 66.2% probability of beating what luck gives over 20 combination(s), before 2023-10-17 |
 | overfitting | FAIL | the variant chosen on half the data ranks in the lower half of the other in 60% of 924 splits, and loses money there in 31% (20 variants) |
 
 **Verdict: REJECTED** (failed: random_timing, out_of_sample, deflated_sharpe, overfitting)
 
 **Not being rejected does not show that a strategy will make money.** It only means these particular tests did not break it.
-`validate` takes well under a minute on 2,500 daily bars.
+`validate` runs the strategy several hundred times: allow about a minute on 2,500 daily bars, more for several markets, and
+several minutes on a few years of hourly bars.
 
 ## Intraday data, stops and targets
 
@@ -92,6 +93,17 @@ backproof download-data BTCUSDT --interval 1m --start 2026-01-01
 backproof backtest -s DipBuyer --symbol BTCUSDT-1h --detail BTCUSDT-1m
 backproof validate -s DipBuyer --symbol BTCUSDT-1h --detail BTCUSDT-1m
 ```
+
+Finer data must reproduce the high and low of the bars it replays (within 0.2% on 90% of them): use the same source for both.
+
+### Windows and dates
+
+- Every window (`--train`, `--test`, `--window`, `--horizon`) counts **bars**: on hourly data 730 bars are about a month.
+- `walk-forward` trades full windows only and says how many of the latest bars are left out.
+- `backtest --start` begins with empty indicators. The unseen columns of `optimize` and `validate` are slices of a run that
+  saw the earlier data, so the two can differ for the same dates.
+- `--end` includes that day in every analysis command; in `download-data` it stops before it.
+- Markets compared bar by bar (`--symbols`, `pairs`, `cointegration`, `portfolio`) need the same bar length.
 
 ## Machine learning, walk-forward
 

@@ -17,6 +17,22 @@ def positive(text):
     return value
 
 
+def port(text):
+    value = int(text)
+    if not 0 <= value <= 65535:
+        raise argparse.ArgumentTypeError("a port is a number from 0 to 65535")
+    return value
+
+
+class Parser(argparse.ArgumentParser):
+    as_json = False  # set before parsing, so that a bad command line also answers in JSON
+
+    def error(self, message):
+        if Parser.as_json:
+            raise UsageError(f"{self.prog}: {message}")
+        super().error(message)
+
+
 def skill(a):
     from backproof.workspace import packaged
     text = (packaged("templates") / "SKILL.md").read_text("utf-8")
@@ -27,7 +43,7 @@ def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print machine-readable output")
     common.add_argument("--dir", default=argparse.SUPPRESS, help="user directory (default: $BACKPROOF_DIR or the current directory)")
-    ap = argparse.ArgumentParser(prog="backproof", parents=[common],
+    ap = Parser(prog="backproof", parents=[common],
                                  description="Backtest a strategy, then try hard to prove the result wrong. Research only: no order is ever placed.")
     ap.add_argument("--version", action="version", version=f"backproof {__version__}")
     sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -54,7 +70,7 @@ def build_parser():
     add("new-strategy", commands.new_strategy, "write a strategy template").add_argument("name")
     add("list-strategies", commands.list_strategies, "strategies found in the user directory")
     add("list-data", commands.list_data, "price files available")
-    p = add("download-data", commands.download_data, "daily candles from Binance public data")
+    p = add("download-data", commands.download_data, "completed candles from Binance public data (daily unless --interval says otherwise)")
     p.add_argument("symbols", nargs="+", metavar="SYMBOL")
     p.add_argument("--start", default="2019-01-01", help="first date (default 2019-01-01)")
     p.add_argument("--end", help="stop before this date (default: now)")
@@ -156,13 +172,17 @@ def build_parser():
     p.add_argument("--steps", type=int, nargs="+", default=[5, 30, 120])
     p.add_argument("--cost", type=float, default=0.0005)
     p.add_argument("--scenarios", type=int, default=20000)
-    add("web", commands.run_web, "local web page to run checks and read reports").add_argument("--port", type=int, default=8765)
+    add("web", commands.run_web, "local web page to run checks and read reports").add_argument("--port", type=port, default=8765)
     add("skill", skill, "print instructions for AI agents (SKILL.md)")
     return ap
 
 
 def main(argv=None):
-    a = build_parser().parse_args(argv)
+    Parser.as_json = "--json" in (sys.argv[1:] if argv is None else argv)
+    try:
+        a = build_parser().parse_args(argv)
+    except UsageError as e:
+        return fail(str(e), 2, True)
     as_json = getattr(a, "json", False)
     directory = getattr(a, "dir", None) or os.environ.get("BACKPROOF_DIR") or "."
     try:
