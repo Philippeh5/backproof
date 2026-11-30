@@ -1,10 +1,12 @@
 """Price files are plain CSV: date,open,high,low,close,volume. Any market works if you bring the file."""
 import json
 import re
+import sys
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
+import numpy as np
 import pandas as pd
 
 from backproof.workspace import UsageError
@@ -28,24 +30,68 @@ def validate_prices(df, name):
         raise UsageError(f"{name}: missing columns {', '.join(missing)}")
     if len(df) < 2 or df.index.has_duplicates or not df.index.is_monotonic_increasing:
         raise UsageError(f"{name}: needs at least two rows with increasing, unique dates")
-    values = df[["open", "high", "low", "close"]]
-    if values.isna().any().any() or (values <= 0).any().any():
-        raise UsageError(f"{name}: prices must be positive numbers")
-    return df
+    values = df[["open", "high", "low", "close"]].apply(pd.to_numeric, errors="coerce")
+    volume = pd.to_numeric(df["volume"], errors="coerce")
+    if values.isna().any().any() or (values <= 0).any().any() or volume.isna().any():
+        bad = df.index[(values.isna() | (values <= 0)).any(axis=1) | volume.isna()][0]
+        raise UsageError(f"{name}: prices must be positive numbers and volume a number (first problem: {bad})")
+    top, bottom = values[["open", "close"]].max(axis=1), values[["open", "close"]].min(axis=1)
+    broken = (values.high < top * (1 - 1e-3)) | (values.low > bottom * (1 + 1e-3))  # 0.1% of room for rounding in vendor files
+    if broken.any():
+        raise UsageError(f"{name}: high must be the highest and low the lowest price of each bar (first problem: {df.index[broken][0]})")
+    return df.assign(**{c: values[c] for c in values}, volume=volume)
+
+
+def check_date(text, option):
+    """Only unambiguous dates: YYYY-MM-DD, optionally followed by a time."""
+    if text is None:
+        return None
+    try:
+        if not re.match(r"\d{4}-\d{2}-\d{2}($|[ T])", str(text)):
+            raise ValueError
+        return pd.Timestamp(datetime.fromisoformat(str(text)))
+    except ValueError:
+        raise UsageError(f"{option} {text!r}: write dates as YYYY-MM-DD") from None
 
 
 def load(ws, symbol, start=None, end=None):
+    first, last = check_date(start, "--start"), check_date(end, "--end")
     path = ws.data / f"{check_symbol(symbol)}.csv"
-    if not path.is_file():
-        raise UsageError(f"no data for {symbol}: `backproof download-data {symbol}` or put {path.name} in {ws.data}")
+    available = {p.stem for p in ws.data.glob("*.csv")}
+    if symbol not in available:  # exact name, also on file systems that ignore case
+        wanted = symbol[:-4] if symbol.lower().endswith(".csv") else symbol
+        close = [name for name in sorted(available) if name.lower() == wanted.lower()]
+        hint = f"did you mean {close[0]}?" if close else f"`backproof download-data {wanted.upper()}` or put {wanted}.csv in {ws.data}"
+        raise UsageError(f"no data for {symbol}: {hint}")
     try:
         df = pd.read_csv(path, parse_dates=["date"], index_col="date")
+        if not isinstance(df.index, pd.DatetimeIndex):
+            raise ValueError("the date column holds something that is not a date")
     except (ValueError, KeyError) as e:
         raise UsageError(f"{path.name}: {e}") from None
-    df = validate_prices(df, path.name).loc[start:end]
+    df = validate_prices(df, path.name)
+    if last is not None and len(str(end)) == 10:
+        last += pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)  # the whole last day, for intraday data
+    df = df.loc[first:last]
     if len(df) < 2:
         raise UsageError(f"{symbol}: no data between {start} and {end}")
     return df[COLUMNS].astype(float)
+
+
+def check_detail(prices, detail, name):
+    """Finer data must be finer, cover the bars, and be the same market."""
+    step = prices.index.to_series().diff().median()
+    if not detail.index.to_series().diff().median() < step:
+        raise UsageError(f"{name} is not finer than the data being tested")
+    edges = prices.index.append(pd.DatetimeIndex([prices.index[-1] + step]))
+    starts, ends = detail.index.searchsorted(edges[:-1]), detail.index.searchsorted(edges[1:])
+    covered = ends > starts
+    if covered.mean() < 0.9:
+        raise UsageError(f"{name} covers {covered.mean():.0%} of the bars being tested; at least 90% is needed")
+    opened = detail.open.to_numpy()[starts[covered]]
+    gap = float(np.median(np.abs(opened / prices.open.to_numpy()[covered] - 1)))
+    if gap > 0.01:
+        raise UsageError(f"{name} does not look like the same market: its prices differ by {gap:.0%} at the start of the bars")
 
 
 def listing(ws):
@@ -76,8 +122,11 @@ def download(ws, symbol, start="2019-01-01", interval="1d", end=None):
         stop = min(now, int(datetime.fromisoformat(end).replace(tzinfo=timezone.utc).timestamp() * 1000)) if end else now
     except ValueError:
         raise UsageError("dates are written YYYY-MM-DD") from None
-    rows = []
+    rows, requests = [], 0
     while t < stop:
+        requests += 1
+        if requests % 25 == 0:
+            print(f"{symbol} {interval}: {len(rows)} candles so far…", file=sys.stderr, flush=True)
         batch = _get(BINANCE.format(s=check_symbol(symbol).upper(), i=interval, t=t))
         rows += [k for k in batch if k[6] < stop]  # completed candles only
         if len(rows) > MAX_BARS:
@@ -93,8 +142,26 @@ def download(ws, symbol, start="2019-01-01", interval="1d", end=None):
         df["date"] = df["date"].dt.date
     name = symbol.upper() + ("" if interval == "1d" else f"-{interval}")
     ws.data.mkdir(exist_ok=True)
-    df.to_csv(ws.data / f"{name}.csv", index=False)
-    return {"symbol": name, "rows": len(df), "first": str(df.date.iloc[0]), "last": str(df.date.iloc[-1])}
+    path = ws.data / f"{name}.csv"
+    kept = 0
+    if path.is_file():  # never shorten a history that is already there: merge, the new download wins on shared dates
+        try:
+            old = pd.read_csv(path, parse_dates=["date"])
+            new = df.assign(date=pd.to_datetime(df["date"]))
+            step = pd.Timedelta(interval.replace("m", "min").replace("d", "D"))
+            if len(old) and (new.date.min() > old.date.max() + step or new.date.max() < old.date.min() - step):
+                raise UsageError(f"{path.name} holds {old.date.min()} to {old.date.max()} and the new candles {new.date.min()} to "
+                                 f"{new.date.max()}: joining them would leave a hole. Choose --start and --end so that they overlap, "
+                                 "or move the old file")
+            merged = pd.concat([old[["date", *COLUMNS]], new]).drop_duplicates("date", keep="last").sort_values("date")
+        except (ValueError, KeyError, TypeError) as e:
+            raise UsageError(f"{path.name} already exists and cannot be merged ({e}): move it first") from None
+        kept = len(merged) - len(new)
+        if interval == "1d":
+            merged["date"] = merged["date"].dt.date
+        df = merged
+    df.to_csv(path, index=False)
+    return {"symbol": name, "rows": len(df), "first": str(df.date.iloc[0]), "last": str(df.date.iloc[-1]), "kept_from_before": kept}
 
 
 def download_options(ws, currency="BTC"):

@@ -10,6 +10,11 @@ Put `.py` files in the `strategies/` folder of your user directory. `backproof n
 | `prepare(prices)` | optional: compute indicators from the whole table. Convenient, and where look-ahead creeps in |
 | `on_bar(bar)` | receives `date, open, high, low, close, volume`; returns exposure from -1 (short) to 1 (long) |
 
+## Parameters
+
+Raise `ValueError` in `setup()` for values that make no sense (a negative window, fast above slow): searches skip them and the
+command line reports them.
+
 ## Stops and targets
 
 ```python

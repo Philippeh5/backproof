@@ -29,6 +29,14 @@ Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says whic
 
 Reports are written to `DIR/results/` (JSON, Markdown, PNG).
 
+## Behaviour worth knowing
+
+- After a stop or target the engine stays flat until `on_bar` returns a different value than before.
+- `--detail` must be finer data of the same market covering 90% of the bars; anything else is refused.
+- `download-data` merges with an existing file; it never shortens it.
+- A run with non-default dates, parameters or costs writes its own report file (a short code is appended).
+- Raise `ValueError` in `setup()` for parameter values that make no sense, so that searches skip them.
+
 ## Rules when working for a user
 
 - Strategy files are Python and are **executed** when loaded: read a file you did not write before loading it.

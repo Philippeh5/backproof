@@ -2,7 +2,7 @@
 
 At each step a model is trained on past rows whose labels were already known, then predicts the following period. A label looks
 `horizon` bars ahead, so the last `horizon` rows before each test period are left out of training (purging).
-Ridge and logistic regression are built in; random forest and gradient boosting need scikit-learn (`pip install backproof[ml]`).
+Ridge and logistic regression are built in; random forest and gradient boosting need scikit-learn (`pip install scikit-learn`).
 """
 import numpy as np
 import pandas as pd
@@ -78,7 +78,7 @@ class Sklearn:
         try:
             from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
         except ImportError:
-            raise UsageError(f"model {kind!r} needs scikit-learn: pip install 'backproof[ml]'") from None
+            raise UsageError(f"model {kind!r} needs scikit-learn: pip install scikit-learn") from None
         self.model = (RandomForestClassifier(n_estimators=100, max_depth=4, min_samples_leaf=30, random_state=seed, n_jobs=1) if kind == "forest"
                       else HistGradientBoostingClassifier(max_depth=3, max_iter=80, learning_rate=0.05, min_samples_leaf=30, random_state=seed))
 

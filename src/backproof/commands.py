@@ -1,13 +1,17 @@
 """One function per command: returns (data, markdown text, exit code)."""
+import hashlib
+import json
+
 import numpy as np
 import pandas as pd
 
 from backproof import data, engine, ml, mlcv, multi, optimize, report, strategy, validate
 from backproof.quant import cointegration, garch, hedging, options, overfit, pairs, portfolio, regimes, risk
-from backproof.workspace import UsageError, create
+from backproof.workspace import DEFAULTS, UsageError, create
 
 
 MAX_CELLS = 20_000_000  # simulated prices held in memory at once
+DEFAULT_OPTIONS = {"blocks": 12, "metric": "sharpe", "train": 730, "test": 180}
 
 
 def parameters(cls, pairs_):
@@ -39,7 +43,8 @@ def prices_of(ws, a):
 
 def single(cls):
     if cls.multi:
-        raise UsageError(f"{cls.__name__} trades several markets: this command takes one market")
+        raise UsageError(f"{cls.__name__} trades several markets and this command takes one; for several markets use backtest, "
+                         "validate, optimize, walk-forward or overfit with --symbols A B C")
     return cls
 
 
@@ -74,7 +79,7 @@ def multi_backtest(a, ws, cls, params):
     equal = pd_.DataFrame(1 / len(frames), index=first.index, columns=a.symbols)
     hold = multi.run(frames, multi.Replay(equal), **costs)
     mine, reference = engine.metrics(result.equity, periods), engine.metrics(hold.equity, periods)
-    name = f"backtest_{cls.__name__}_{'_'.join(a.symbols)}"[:90]
+    name = key_for(ws, a, f"backtest_{cls.__name__}_{'_'.join(a.symbols)}")
     picture = report.lines(ws, name, {cls.__name__: result.equity, "Equal weights, held": hold.equity}, "Equity",
                            log=bool((result.equity > 0).all()))
     out = {"strategy": cls.__name__, "params": {**cls.params, **params}, "markets": a.symbols, "metrics": mine, "trades": result.trades,
@@ -86,8 +91,22 @@ def multi_backtest(a, ws, cls, params):
     return out, text, 0
 
 
-def detail_of(ws, a):
-    return data.load(ws, a.detail) if getattr(a, "detail", None) else None
+def detail_of(ws, a, prices):
+    if not getattr(a, "detail", None):
+        return None
+    detail = data.load(ws, a.detail)
+    data.check_detail(prices, detail, a.detail)
+    return detail
+
+
+def key_for(ws, a, base):
+    """Report name. A run with other settings gets its own file instead of replacing the standard one."""
+    changed = {k: getattr(a, k, None) for k in ("param", "start", "end", "detail", "blocks", "metric", "train", "test")}
+    changed = {k: v for k, v in changed.items() if v not in (None, DEFAULT_OPTIONS.get(k))}
+    changed.update({k: ws.config[k] for k in ("fee", "slippage", "cash", "seed") if ws.config[k] != DEFAULTS[k]})
+    if not changed:
+        return base
+    return f"{base[:80]}_{hashlib.sha256(json.dumps(changed, sort_keys=True, default=str).encode()).hexdigest()[:6]}"
 
 
 def init(a):
@@ -122,7 +141,8 @@ def list_data(a, ws):
 
 def download_data(a, ws):
     rows = [data.download(ws, s, a.start, a.interval, a.end) for s in a.symbols]
-    return rows, report.table(["Symbol", "Bars", "First", "Last"], [tuple(r.values()) for r in rows]), 0
+    text = report.table(["Symbol", "Bars", "First", "Last", "Kept from the earlier file"], [tuple(r.values()) for r in rows])
+    return rows, text, 0
 
 
 def download_options(a, ws):
@@ -133,16 +153,16 @@ def download_options(a, ws):
 def backtest(a, ws):
     cls = strategy.get(ws, a.strategy)
     params = parameters(cls, a.param)
-    if a.symbols:
+    if a.symbols or cls.multi:
         return multi_backtest(a, ws, cls, params)
     single(cls)
     symbol, prices = prices_of(ws, a)
     costs, periods = validate.costs(ws.config), validate.periods_of(prices, ws.config)
-    detail = detail_of(ws, a)
+    detail = detail_of(ws, a, prices)
     result = engine.run(prices, instance(cls, params), detail=detail, **costs)
     hold = engine.run(prices, validate.Replay([1.0] * len(prices)), **costs)
     mine, reference = engine.metrics(result.equity, periods), engine.metrics(hold.equity, periods)
-    name = f"backtest_{cls.__name__}_{symbol}"
+    name = key_for(ws, a, f"backtest_{cls.__name__}_{symbol}")
     picture = report.lines(ws, name, {cls.__name__: result.equity, "Buy and hold": hold.equity}, f"{symbol}: equity", log=bool((result.equity > 0).all()))
     out = {"strategy": cls.__name__, "params": {**cls.params, **params}, "symbol": symbol, "start": str(prices.index[0].date()),
            "end": str(prices.index[-1].date()), "metrics": mine, "trades": result.trades, "fees": result.fees, "buy_and_hold": reference, "plot": picture,
@@ -150,7 +170,7 @@ def backtest(a, ws):
     text = (f"**{cls.__name__} on {symbol}**, {out['start']} to {out['end']}, fee {ws.config['fee']:.2%} and slippage {ws.config['slippage']:.2%}\n\n"
             + report.table(report.METRIC_HEADERS, [report.metric_row(cls.__name__, mine, result.trades), report.metric_row("Buy and hold", reference, hold.trades)])
             + (f"\n\n{result.stops} stops and {result.takes} targets; {result.ambiguous} bars reached both and were counted as stops."
-               if cls.stop_loss or cls.take_profit else "")
+               if result.stops or result.takes or getattr(cls, "stop_loss", None) or getattr(cls, "take_profit", None) else "")
             + f"\n\nA backtest alone proves little: `backproof validate -s {cls.__name__}`")
     out["report"] = report.save(ws, name, out, text)
     return out, text, 0
@@ -178,9 +198,11 @@ def run_optimize(a, ws):
     out = optimize.optimize(cls, prices, ws.config, a.metric, a.top)
     out["symbol"] = symbol
     rows = [(r["params"], f"{r['sharpe']:.2f}", report.percent(r["cagr"]), f"{r['out_of_sample']['sharpe']:.2f}", report.percent(r["out_of_sample"]["cagr"])) for r in out["top"]]
-    text = (f"**{cls.__name__} on {label}**: {out['combinations']} combinations ranked by {a.metric} before {out['split']}; the right columns were not used to choose.\n\n"
+    shown = f" (showing {len(out['top'])}; --top for more)" if len(out["top"]) < out["combinations"] else ""
+    text = (f"**{cls.__name__} on {label}**: {out['combinations']} combinations ranked by {a.metric} before {out['split']}{shown}; "
+            "the right columns were not used to choose.\n\n"
             + report.table(["Parameters", "Sharpe (chosen on)", "Per year", "Sharpe (unseen)", "Per year (unseen)"], rows))
-    out["report"] = report.save(ws, f"optimize_{cls.__name__}_{symbol}", out, text)
+    out["report"] = report.save(ws, key_for(ws, a, f"optimize_{cls.__name__}_{symbol}"), out, text)
     return out, text, 0
 
 
@@ -189,7 +211,7 @@ def run_walk_forward(a, ws):
     symbol, label, prices = market_data(ws, a, cls)
     out, equity = optimize.walk_forward(cls, prices, ws.config, a.train, a.test, a.metric)
     out["symbol"] = symbol
-    key = f"walkforward_{cls.__name__}_{symbol}"
+    key = key_for(ws, a, f"walkforward_{cls.__name__}_{symbol}")
     out["plot"] = report.lines(ws, key, {"Unseen periods, stitched": equity}, f"{cls.__name__} on {label}: walk-forward")
     text = (f"**{cls.__name__} on {label}**, parameters re-chosen on {a.train} bars, traded on the next {a.test}\n\n"
             + report.table(["From", "To", "Parameters", "Sharpe when chosen", "Return afterwards"],
@@ -203,20 +225,19 @@ def run_validate(a, ws):
     cls = strategy.get(ws, a.strategy)
     params = parameters(cls, a.param)
     instance(cls, params)
-    if a.symbols:
+    if a.symbols or cls.multi:
         out = multi.validate(cls, frames_of(ws, a, cls), ws.config, params)
         symbol = "_".join(a.symbols)[:60]
     else:
-        single(cls)
         symbol, prices = prices_of(ws, a)
-        out = validate.validate(cls, prices, ws.config, params, detail_of(ws, a))
+        out = validate.validate(cls, prices, ws.config, params, detail_of(ws, a, prices))
     out["symbol"] = symbol
     mark = {"pass": "PASS", "fail": "FAIL", "warn": "WARN", "skipped": "SKIP", "n/a": "N/A"}
     text = (f"**Validation of {cls.__name__} on {', '.join(a.symbols) if a.symbols else symbol}**, {out['start']} to {out['end']}, parameters {out['params'] or 'none'}\n\n"
             + report.table(["Check", "Result", "What was found"], [(c["check"], mark[c["status"]], c["summary"]) for c in out["checks"]])
             + f"\n\n**Verdict: {out['verdict'].upper()}**" + (f" (failed: {', '.join(out['failed'])})" if out["failed"] else "")
-            + "\n\nNot being rejected does not show that the strategy will make money.")
-    out["report"] = report.save(ws, f"validate_{cls.__name__}_{symbol}", out, text)
+            + ("" if out["failed"] else "\n\nNot being rejected does not show that the strategy will make money."))
+    out["report"] = report.save(ws, key_for(ws, a, f"validate_{cls.__name__}_{symbol}"), out, text)
     return out, text, 1 if out["failed"] else 0
 
 
@@ -430,13 +451,14 @@ def run_overfit(a, ws):
     except ValueError as e:
         raise UsageError(str(e)) from None
     year = np.sqrt(validate.periods_of(optimize.clock(prices), ws.config))
+    found = {**found, "chosen_sharpe_seen": found["chosen_sharpe_seen"] * year, "chosen_sharpe_unseen": found["chosen_sharpe_unseen"] * year}
     out = {"strategy": cls.__name__, "symbol": symbol, "variants": len(used), **found}
     text = (f"**{cls.__name__} on {label}**: {len(used)} variants, {a.blocks} blocks, {found['splits']} splits\n\n"
             + report.table(["Probability of overfitting", "Sharpe of the chosen variant, seen", "Same, unseen", "Splits where it then loses"],
-                           [(f"{found['pbo']:.0%}", f"{found['chosen_sharpe_seen'] * year:.2f}", f"{found['chosen_sharpe_unseen'] * year:.2f}",
+                           [(f"{found['pbo']:.0%}", f"{found['chosen_sharpe_seen']:.2f}", f"{found['chosen_sharpe_unseen']:.2f}",
                              f"{found['share_unseen_loss']:.0%}")])
             + "\n\nNear 50% or above, picking the best variant tells nothing about the data it was not picked on.")
-    out["report"] = report.save(ws, f"overfit_{cls.__name__}_{symbol}", out, text)
+    out["report"] = report.save(ws, key_for(ws, a, f"overfit_{cls.__name__}_{symbol}"), out, text)
     return out, text, 0
 
 

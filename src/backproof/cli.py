@@ -56,8 +56,8 @@ def build_parser():
     add("list-data", commands.list_data, "price files available")
     p = add("download-data", commands.download_data, "daily candles from Binance public data")
     p.add_argument("symbols", nargs="+", metavar="SYMBOL")
-    p.add_argument("--start", default="2019-01-01")
-    p.add_argument("--end")
+    p.add_argument("--start", default="2019-01-01", help="first date (default 2019-01-01)")
+    p.add_argument("--end", help="stop before this date (default: now)")
     p.add_argument("--interval", default="1d", choices=("1m", "5m", "15m", "30m", "1h", "4h", "1d"))
     add("download-options", commands.download_options, "option quotes from Deribit public data").add_argument("--currency", default="BTC", choices=("BTC", "ETH"))
     def detail(p):
@@ -88,7 +88,7 @@ def build_parser():
     strategy(p, params=False)
     several(p)
     p.add_argument("--metric", default="sharpe", choices=("sharpe", "sortino", "cagr"))
-    p.add_argument("--top", type=positive, default=10)
+    p.add_argument("--top", type=positive, default=10, help="how many combinations to show (default 10)")
     p = add("walk-forward", commands.run_walk_forward, "re-optimise on a rolling window and trade the next one")
     strategy(p, params=False)
     several(p)
@@ -178,8 +178,13 @@ def main(argv=None):
         if os.environ.get("BACKPROOF_DEBUG"):
             raise
         return fail(f"{type(e).__name__}: {e} (set BACKPROOF_DEBUG=1 for the traceback)", 3, as_json)
-    print(json.dumps(data, default=str, allow_nan=False) if as_json else text)
+    print(json.dumps(data, default=plain, allow_nan=False) if as_json else text)
     return code
+
+
+def plain(value):
+    """numpy numbers become JSON numbers; anything else unknown becomes text."""
+    return value.item() if hasattr(value, "item") else str(value)
 
 
 def fail(message, code, as_json):

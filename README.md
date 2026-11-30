@@ -82,8 +82,9 @@ A classic moving-average crossover, profitable over the whole demo history, does
 
 ## Intraday data, stops and targets
 
-A strategy may set `stop_loss` and `take_profit`. One bar does not tell which was reached first, so the stop is assumed first and
-such bars are counted. Give finer data to replay them:
+A strategy may set `stop_loss` and `take_profit`. After one of them, the engine stays flat until `on_bar` answers something
+different from before: a strategy that always answers 1 never re-enters. One bar does not tell which level was reached first, so
+the stop is assumed first and such bars are counted. Give finer data of the same market to replay them:
 
 ```bash
 backproof download-data BTCUSDT --interval 1h --start 2026-01-01

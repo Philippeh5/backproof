@@ -126,7 +126,7 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
     targets = pd.Series(targets, index=prices.index)
     if start is not None:
         series, targets = series.loc[start:], targets.loc[start:]
-    return Result(series, targets, trades, paid, stops, takes, ambiguous)
+    return Result(series, targets, int(trades), float(paid), int(stops), int(takes), int(ambiguous))
 
 
 def max_drawdown(equity):

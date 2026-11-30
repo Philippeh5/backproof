@@ -25,7 +25,7 @@ METRIC_HEADERS = ["", "Total return", "Per year", "Sharpe", "Sortino", "Max draw
 
 
 def save(ws, name, data, text):
-    ws.result_path(name, "json").write_text(json.dumps(data, indent=2, default=str) + "\n", "utf-8")
+    ws.result_path(name, "json").write_text(json.dumps(data, indent=2, default=lambda v: v.item() if hasattr(v, "item") else str(v)) + "\n", "utf-8")
     ws.result_path(name, "md").write_text(text.rstrip() + "\n", "utf-8")
     return str(ws.result_path(name, "md"))
 

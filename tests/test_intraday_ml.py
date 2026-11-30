@@ -102,8 +102,9 @@ def test_a_plain_loser_is_not_blamed_on_the_fill_model(quick):
 def test_fill_check_needs_detail_that_covers_the_bars(ws, quick):
     prices = data.load(ws, "DEMO_A")
     cls = strategy.get(ws, "DipBuyer")
+    hours = prices.iloc[:100].resample("6h").ffill()
     with pytest.raises(Exception, match="covers"):
-        validate.fill_detail(cls, cls.params, prices, quick, prices.iloc[:100])
+        validate.fill_detail(cls, cls.params, prices, quick, hours)
     assert validate.fill_detail(cls, cls.params, prices, quick, None)["ambiguous"] > 0
 
 

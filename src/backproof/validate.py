@@ -7,7 +7,7 @@ import itertools
 import numpy as np
 import pandas as pd
 
-from backproof import engine
+from backproof import data, engine
 from backproof.quant import overfit, stats
 from backproof.strategy import Strategy
 from backproof.workspace import UsageError
@@ -94,20 +94,23 @@ class Replay(Strategy):
 
 def fill_detail(cls, params, prices, config, detail):
     """Does the sign of the result depend on guessing what happened first inside a bar?"""
-    if not (cls.stop_loss or cls.take_profit):
+    built = cls(**params)  # levels may be class attributes or set from the parameters in setup()
+    if not (built.stop_loss or built.take_profit):
         return check("fill_detail", "n/a", "no stop or target: nothing depends on the order of prices inside a bar")
     runs = {"stop_first": engine.run(prices, cls(**params), **costs(config)),
             "target_first": engine.run(prices, cls(**params), take_first=True, **costs(config))}
     if detail is not None:
-        inside = detail.loc[prices.index[0]:]
-        covered = len(np.unique(prices.index.searchsorted(inside.index, side="right"))) / len(prices)
-        if covered < 0.9:
-            raise UsageError(f"the detail data covers {covered:.0%} of the bars; at least 90% is needed")
+        data.check_detail(prices, detail, "the detail data")
         runs["finer_data"] = engine.run(prices, cls(**params), detail=detail, **costs(config))
     values = {name: float(r.equity.iloc[-1] / r.equity.iloc[0] - 1) for name, r in runs.items()}
     ambiguous = runs["stop_first"].ambiguous
     text = ", ".join(f"{name.replace('_', ' ')} {value:+.1%}" for name, value in values.items())
     depends = len({value > 0 for value in values.values()}) > 1
+    one_level = not (built.stop_loss and built.take_profit)  # with a single level, the two assumed orders are the same run
+    if one_level:
+        values.pop("target_first")
+        text = ", ".join(f"{('on its own bars' if name == 'stop_first' else name.replace('_', ' '))} {value:+.1%}" for name, value in values.items())
+        depends = len({value > 0 for value in values.values()}) > 1
     if detail is None:
         if depends:
             status, text = "fail", f"profit or loss depends on the order assumed inside a bar ({text}): give finer data with --detail"
@@ -133,7 +136,7 @@ def random_control(cls, params, prices, config, rng, detail=None):
         return check("random_timing", "fail", "the position never changes: there is no timing to tell apart from luck")
     real = engine.metrics(result.equity, periods)["sharpe"]
     margin = max(len(targets) // 20, 1)
-    others = np.array([engine.metrics(engine.run(prices, Replay(np.roll(targets, shift), like=cls), detail=detail, **costs(config)).equity,
+    others = np.array([engine.metrics(engine.run(prices, Replay(np.roll(targets, shift), like=cls(**params)), detail=detail, **costs(config)).equity,
                                       periods)["sharpe"] for shift in rng.integers(margin, len(targets) - margin, runs)])
     p = float((1 + (others >= real).sum()) / (1 + runs))
     ok = p <= config["validate"]["max_p_value"]
@@ -221,7 +224,7 @@ def variant_returns(cls, prices, config):
     return np.column_stack(columns) if columns else np.empty((0, 0)), used
 
 
-def judge_overfitting(returns, variants, config):
+def judge_overfitting(returns, variants, config, periods):
     """Fails only when choosing tells little AND the chosen variant often loses on the data that did not choose it.
 
     A high probability of overfitting alone also happens when all variants perform alike: then the choice does not matter.
@@ -237,6 +240,10 @@ def judge_overfitting(returns, variants, config):
             f"and loses money there in {found['share_unseen_loss']:.0%} ({variants} variants)")
     if unreliable and not losing:
         text += ": picking one tells little, but the choice rarely loses, as when variants perform alike"
+    if status == "warn" and not losing:
+        text += f" (warns from {limit / 2:.0%})"
+    year = np.sqrt(periods)
+    found = {**found, "chosen_sharpe_seen": found["chosen_sharpe_seen"] * year, "chosen_sharpe_unseen": found["chosen_sharpe_unseen"] * year}
     return check("overfitting", status, text, **found)
 
 
@@ -245,7 +252,7 @@ def overfitting(cls, prices, config):
     if not cls.grid:
         return check("overfitting", "n/a", "no grid declared: there is no choice among variants to test")
     returns, used = variant_returns(cls, prices, config)
-    return judge_overfitting(returns, len(used), config)
+    return judge_overfitting(returns, len(used), config, periods_of(prices, config))
 
 
 def validate(cls, prices, config, params=None, detail=None):

@@ -18,7 +18,7 @@ def test_download_keeps_completed_candles_only(ws, monkeypatch):
     still_open = [4_000_000_000_000, "1", "1", "1", "1", "1", 4_000_086_399_999]
     monkeypatch.setattr(data, "_get", lambda url: [candle(1), candle(2), still_open])
     out = data.download(ws, "testusdt", "2024-01-01")
-    assert out["rows"] == 2 and data.load(ws, "TESTUSDT").close.tolist() == [11.0, 11.0]
+    assert out["rows"] == 2 and out["kept_from_before"] == 0 and data.load(ws, "TESTUSDT").close.tolist() == [11.0, 11.0]
     (ws.data / "TESTUSDT.csv").unlink()
 
 

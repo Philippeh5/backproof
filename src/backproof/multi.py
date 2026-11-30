@@ -89,7 +89,7 @@ def run(frames, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
     table = pd.DataFrame(targets, index=first.index, columns=symbols)
     if start is not None:
         series, table = series.loc[start:], table.loc[start:]
-    return Result(series, table, trades, paid)
+    return Result(series, table, int(trades), float(paid))
 
 
 class Replay(MultiStrategy):
@@ -173,7 +173,7 @@ def validate(cls, frames, config, params=None):
         checks.append(judge_deflated(mine, sharpes, config, periods, len(allowed), cut, bool(cls.grid)))
         if cls.grid:
             returns = np.column_stack([clean_returns(run(frames, cls(**c), **costs(config)).equity) for c in allowed])
-            checks.append(judge_overfitting(returns, len(allowed), config))
+            checks.append(judge_overfitting(returns, len(allowed), config, periods))
         else:
             checks.append(check("overfitting", "n/a", "no grid declared: there is no choice among variants to test"))
     failed = [c["check"] for c in checks if c["status"] == "fail"]

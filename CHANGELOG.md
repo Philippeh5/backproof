@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0
+Fixes found by a first-time user.
+- `--detail` is refused when it is not finer, covers less than 90% of the bars, or is another market (it was accepted).
+- `download-data` merges with an existing file instead of replacing a longer history.
+- Bad dates and bad price files give a message and exit code 2; bars with high below low are refused.
+- A download that would leave a hole next to the existing history is refused.
+- Stops and targets set from parameters in `setup()` are now seen by the fill and random-timing checks.
+- Counts are numbers in JSON; overfitting Sharpe ratios are annualised.
+- Runs with non-default settings get their own report file.
+- Clearer messages (symbol names, strategies on several markets, rows shown by `optimize`, single stop).
+
 ## 0.6.0
 - `optimize`, `walk-forward` and `overfit` run strategies on several markets (`--symbols`); the web page offers them too.
 
