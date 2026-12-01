@@ -81,7 +81,10 @@ def multi_backtest(a, ws, cls, params):
     hold = multi.run(frames, multi.Replay(equal), **costs)
     mine, reference = engine.metrics(result.equity, periods), engine.metrics(hold.equity, periods)
     name = key_for(ws, a, f"backtest_{cls.__name__}_{'_'.join(a.symbols)}")
-    graphs = charts.curves({cls.__name__: result.equity, "Equal weights, held": hold.equity})
+    graphs = [*charts.curves({cls.__name__: result.equity, "Equal weights, held": hold.equity}),
+              charts.line("Share held in each market", {s: result.targets[s] for s in a.symbols[:8]}, percent=True),
+              charts.correlation(pd_.DataFrame({s: f.close for s, f in frames.items()})), charts.monthly(result.equity),
+              *charts.rolling(result.equity, periods)]
     picture = charts.picture(ws, name, graphs)
     out = {"strategy": cls.__name__, "params": {**cls.params, **params}, "markets": a.symbols, "metrics": mine, "trades": result.trades,
            "fees": result.fees, "equal_weights": reference, "plot": picture}
@@ -176,7 +179,9 @@ def backtest(a, ws):
     hold = engine.run(prices, validate.Replay([1.0] * len(prices)), **costs)
     mine, reference = engine.metrics(result.equity, periods), engine.metrics(hold.equity, periods)
     name = key_for(ws, a, f"backtest_{cls.__name__}_{symbol}")
-    graphs = charts.curves({cls.__name__: result.equity, "Buy and hold": hold.equity}, f"{symbol}: equity")
+    graphs = [charts.candles(f"{symbol}: price and trades", prices, result.rounds),
+              *charts.curves({cls.__name__: result.equity, "Buy and hold": hold.equity}, f"{symbol}: equity"),
+              charts.monthly(result.equity), *charts.rolling(result.equity, periods), *charts.trade_results(result.rounds)]
     picture = charts.picture(ws, name, graphs)
     trades = engine.trade_stats(result.rounds)
     levels = instance(cls, params)
@@ -206,7 +211,8 @@ def compare(a, ws):
         curves[name] = result.equity
     rows.sort(key=lambda r: r["sharpe"], reverse=True)
     key = f"compare_{symbol}"
-    graphs = charts.curves(curves, f"{symbol}: equity")
+    graphs = [*charts.curves(curves, f"{symbol}: equity"),
+              charts.bars("Sharpe ratio", [r["strategy"] for r in rows], {"Sharpe": [r["sharpe"] for r in rows]})]
     out = {"symbol": symbol, "results": rows, "plot": charts.picture(ws, key, graphs)}
     text = f"**{symbol}**\n\n" + report.table(report.METRIC_HEADERS, [report.metric_row(r["strategy"], r, r["trades"]) for r in rows])
     out["report"] = report.save(ws, key, out, text, graphs)
@@ -285,7 +291,7 @@ def option_inputs(**values):
 
 
 def validation_charts(name, checks, equity):
-    graphs = charts.curves({name: equity})
+    graphs = [*charts.curves({name: equity}), charts.monthly(equity)]
     found = {c["check"]: c for c in checks}
     costs = found.get("costs", {}).get("returns")
     if costs:
@@ -295,10 +301,26 @@ def validation_charts(name, checks, equity):
         graphs.append({**charts.distribution("Sharpe ratio of the same positions at random times", timing["distribution"], timing["sharpe"],
                                              "the strategy", "A result worth believing stands far to the right."), "check": "random_timing"})
     noisy = found.get("perturbed_prices", {})
+    fan = noisy.pop("fan", None)
+    if fan is not None:
+        graphs.append({**fan, "check": "perturbed_prices"})
     if "distribution" in noisy:
         graphs.append({**charts.distribution("Sharpe ratio on noisy price histories", noisy["distribution"], 0.0, "zero",
                                              "Share to the right of zero is what the check measures."), "check": "perturbed_prices"})
+    trials = found.get("deflated_sharpe", {})
+    if "distribution" in trials:
+        graphs.append({**charts.distribution("Sharpe ratio of every variant tried", trials["distribution"], trials["luck_sharpe"],
+                                             "what luck alone would give", "Before the split date."), "check": "deflated_sharpe"})
+    ranks = found.get("overfitting", {}).get("rank_counts")
+    if ranks:
+        graphs.append({**rank_chart(ranks), "check": "overfitting"})
     return graphs
+
+
+def rank_chart(counts):
+    found = {"edges": [i / 10 for i in range(11)], "counts": counts}
+    return charts.distribution("Rank of the chosen variant on the data that did not choose it", found, 0.5, "middle",
+                               "0% is the worst variant, 100% the best. Piling up on the left means the choice does not carry over.", percent=True)
 
 
 def run_stress(a, ws):
@@ -373,7 +395,17 @@ def surface(a, ws):
            "points": [{"days": round(float(d), 2), "moneyness": round(float(m), 4), "iv": round(float(v), 2)} for d, m, v, _ in points]}
     text = (f"{out['quotes']} quotes, {out['expiries']} expiries. Median gap to the exchange's own implied volatility: "
             f"{out['median_gap_to_exchange_iv']:.2f} points.\n\nPicture: {out['plot']}")
-    out["report"] = report.save(ws, key, out, text)
+    expiries = sorted(set(days))
+    shown = [expiries[i] for i in np.unique(np.linspace(0, len(expiries) - 1, min(len(expiries), 6)).astype(int))]
+    graphs = [charts.scatter("Smile by expiry", "strike / forward", "implied volatility",
+                             {f"{e:.0f} days": sorted(zip(money[days == e], vol[days == e] / 100)) for e in shown}, percent=True)]
+    edges = np.linspace(money.min(), money.max() + 1e-9, 9)
+    cells = [[float(np.median(vol[m]) / 100) if (m := (days == e) & (money >= lo) & (money < hi)).any() else None
+              for lo, hi in zip(edges[:-1], edges[1:])] for e in expiries]
+    graphs.append({**charts.heatmap("Implied volatility surface", "strike / forward", [f"{(lo + hi) / 2:.2f}" for lo, hi in zip(edges[:-1], edges[1:])],
+                                    "days", [f"{e:.0f}" for e in expiries], cells, "Median of the quotes in each cell."),
+                   "percent": True, "sequential": True})
+    out["report"] = report.save(ws, key, out, text, graphs)
     return out, text, 0
 
 
@@ -384,12 +416,15 @@ def run_pairs(a, ws):
     if not 0 <= a.exit < a.entry < a.stop:
         raise UsageError("expected 0 <= exit < entry < stop")
     x, y = both.iloc[:, 0], both.iloc[:, 1]
-    daily, entries, _ = pairs.backtest(x, y, window=a.window, fee=ws.config["fee"] + ws.config["slippage"], entry=a.entry, exit=a.exit, stop=a.stop)
+    daily, entries, z = pairs.backtest(x, y, window=a.window, fee=ws.config["fee"] + ws.config["slippage"], entry=a.entry, exit=a.exit, stop=a.stop)
     equity = engine.compound(ws.config["cash"], daily, both.index[0])
     m = engine.metrics(equity, validate.periods_of(both, ws.config))
     key = f"pairs_{a.first}_{a.second}"
     tie = cointegration.engle_granger(x, y) if len(x) >= 60 else None
     graphs = charts.curves({"Pairs strategy": equity}, f"{a.first} against {a.second}")
+    gap = pd.Series(z, index=both.index).dropna()
+    graphs.append({**charts.line("Gap between the two, in standard deviations", {"Gap": gap}),
+                   "levels": [{"value": v, "label": n} for v, n in ((a.entry, "enter"), (-a.entry, "enter"), (0, "zero"))]})
     out = {"pair": [a.first, a.second], "window": a.window, "entries": entries, "metrics": m, "cointegration": tie,
            "plot": charts.picture(ws, key, graphs)}
     text = (report.table(report.METRIC_HEADERS, [report.metric_row(f"{a.first}/{a.second}", m, entries)])
@@ -406,19 +441,27 @@ def value_at_risk(a, ws):
     daily = prices.close.pct_change().dropna()
     if len(daily) < a.window + 100:
         raise UsageError(f"need at least {a.window + 101} bars")
-    rows = []
+    rows, limits = [], {}
     ahead = pd.concat([daily, pd.Series([np.nan], index=[daily.index[-1] + daily.index.to_series().diff().median()])])  # one bar to forecast
     for level in (0.95, 0.99):
         for name, forecast in risk.var_forecasts(ahead, level, window=a.window).items():
             r, f = daily.iloc[a.window:], forecast.iloc[a.window:len(daily)]
             hits = int((r < f).sum())
+            if level == 0.99 and not name.startswith("Normal"):
+                limits[name.replace("365 days", f"{a.window} bars")] = f
             rows.append({"level": level, "method": name.replace("365 days", f"{a.window} bars"), "next_day": float(forecast.iloc[-1]), "expected": (1 - level) * len(r),
                          "breaches": hits, "kupiec_p": risk.kupiec(hits, len(r), level)})
     text = (f"**{symbol}**: one-bar Value at Risk, tested on {len(daily) - a.window} bars. A method is doubtful when the p-value is below 0.05.\n\n"
             + report.table(["Level", "Method", "Next bar", "Expected breaches", "Observed", "Kupiec p-value"],
                            [(f"{r['level']:.0%}", r["method"], f"{r['next_day']:.2%}", f"{r['expected']:.0f}", r["breaches"], f"{r['kupiec_p']:.3f}") for r in rows]))
     out = {"symbol": symbol, "results": rows}
-    out["report"] = report.save(ws, f"var_{symbol}", out, text)
+    recent = daily.iloc[a.window:].iloc[-600:]
+    graphs = [charts.line("Returns against the 99% limit (latest bars)", {"Return": recent, **{n: f.reindex(recent.index) for n, f in limits.items()}},
+                          percent=True),
+              charts.distribution("Distribution of returns", charts.histogram(daily, 50), rows[3]["next_day"], "99% limit for the next bar",
+                                  f"All {len(daily)} bars.", percent=True)]
+    out["plot"] = charts.picture(ws, f"var_{symbol}", graphs)
+    out["report"] = report.save(ws, f"var_{symbol}", out, text, graphs)
     return out, text, 0
 
 
@@ -462,7 +505,9 @@ def run_ml(a, ws):
     reference = engine.metrics(hold.equity, validate.periods_of(prices, ws.config))
     curves["Buy and hold"] = hold.equity
     key = f"ml_{symbol}"
-    graphs = charts.curves(curves, f"{symbol}: walk-forward models")
+    graphs = [*charts.curves(curves, f"{symbol}: walk-forward models"),
+              charts.bars("Sharpe ratio on unseen periods", [r["model"] for r in rows] + ["buy and hold"],
+                          {"Sharpe": [r["sharpe"] for r in rows] + [reference["sharpe"]]})]
     out = {"symbol": symbol, "horizon": a.horizon, "train": a.train, "test": a.test, "results": rows, "buy_and_hold": reference,
            "plot": charts.picture(ws, key, graphs)}
     limit = ws.config["validate"]["max_p_value"]
@@ -515,7 +560,13 @@ def run_cointegration(a, ws):
             + "\n\n" + ("Cointegrated at 5%: the statistic is below the critical value." if out["cointegrated_at_5%"]
                          else "No evidence of cointegration at 5%.")
             + " The result depends on which series is on the left and on the period; testing many pairs will find some by luck.")
-    out["report"] = report.save(ws, f"cointegration_{a.first}_{a.second}", out, text)
+    spread = np.log(both[a.first]) - out["hedge_ratio"] * np.log(both[a.second])
+    graphs = [{**charts.line("The gap over the whole period, in standard deviations", {"Gap": (spread - spread.mean()) / spread.std()}),
+               "levels": [{"value": v, "label": ""} for v in (-2, 0, 2)]},
+              charts.line("Prices, both starting at 1", {s: both[s] / both[s].iloc[0] for s in (a.first, a.second)}, log=True)]
+    key = f"cointegration_{a.first}_{a.second}"
+    out["plot"] = charts.picture(ws, key, graphs)
+    out["report"] = report.save(ws, key, out, text, graphs)
     return out, text, 0
 
 
@@ -536,7 +587,11 @@ def run_portfolio(a, ws):
         rows.append({"method": method, **engine.metrics(equity, validate.periods_of(closes, ws.config)), "last_weights": steps[-1]["weights"]})
         curves[method], history[method] = equity, steps
     key = "portfolio_" + "_".join(a.symbols)[:60]
-    graphs = charts.curves(curves, "Portfolios")
+    graphs = [*charts.curves(curves, "Portfolios"), charts.correlation(closes)]
+    for method in [m for m in methods if m != "equal"][:3]:
+        held = pd.DataFrame([s["weights"] for s in history[method]], index=pd.to_datetime([s["date"] for s in history[method]]))
+        if len(held) > 1:
+            graphs.append(charts.line(f"Weights chosen by {method}", {c: held[c] for c in held.columns[:8]}, percent=True))
     out = {"symbols": a.symbols, "window": a.window, "rebalance": a.rebalance, "results": rows, "plot": charts.picture(ws, key, graphs)}
     text = (f"**{', '.join(a.symbols)}**: weights from the previous {a.window} bars, every {a.rebalance} bars, long only, costs on every trade\n\n"
             + report.table(["Method", "Total return", "Per year", "Volatility", "Sharpe", "Max drawdown", "Last weights"],
@@ -563,7 +618,10 @@ def run_overfit(a, ws):
                            [(f"{found['pbo']:.0%}", f"{found['chosen_sharpe_seen']:.2f}", f"{found['chosen_sharpe_unseen']:.2f}",
                              f"{found['share_unseen_loss']:.0%}")])
             + "\n\nNear 50% or above, picking the best variant tells nothing about the data it was not picked on.")
-    out["report"] = report.save(ws, key_for(ws, a, f"overfit_{cls.__name__}_{symbol}"), out, text)
+    key = key_for(ws, a, f"overfit_{cls.__name__}_{symbol}")
+    graphs = [rank_chart(found["rank_counts"])]
+    out["plot"] = charts.picture(ws, key, graphs)
+    out["report"] = report.save(ws, key, out, text, graphs)
     return out, text, 0
 
 
@@ -577,7 +635,11 @@ def run_ml_cv(a, ws):
                              f"{r['share_of_paths_losing']:.0%}") for r in rows])
             + "\n\nTraining here may use bars that come after a test group, so this measures stability, not what trading would have earned: "
             "use `ml` for that.")
-    out["report"] = report.save(ws, f"mlcv_{symbol}", out, text)
+    graphs = [charts.bars("Sharpe ratio across the histories", [r["model"] for r in rows],
+                          {"Worst": [r["sharpe_worst"] for r in rows], "Median": [r["sharpe_median"] for r in rows],
+                           "Best": [r["sharpe_best"] for r in rows]})]
+    out["plot"] = charts.picture(ws, f"mlcv_{symbol}", graphs)
+    out["report"] = report.save(ws, f"mlcv_{symbol}", out, text, graphs)
     return out, text, 0
 
 
@@ -639,5 +701,10 @@ def run_hedge(a, ws):
             + report.table(["Rebalancings", "Mean profit", "Standard deviation", "1% worst", "Paths losing"],
                            [(r["rebalancings"], f"{r['mean']:+.3f}", f"{r['std']:.3f}", f"{r['worst_1%']:+.3f}", f"{r['share_losing']:.0%}") for r in rows])
             + "\n\nHedging more often narrows the spread but pays more costs; the mean follows the gap between the two volatilities.")
-    out["report"] = report.save(ws, "hedge", out, text)
+    graphs = [charts.distribution(f"Profit when hedging {steps} times", charts.histogram(pnl, 40), 0.0, "break even",
+                                  f"Premium received: {premium:.3f}.") for steps, pnl in list(spread.items())[:4]]
+    graphs.insert(0, charts.bars("Spread of the result", [str(r["rebalancings"]) for r in rows], {"Standard deviation": [r["std"] for r in rows]},
+                                 note="By number of rebalancings."))
+    out["plot"] = charts.picture(ws, "hedge", graphs)
+    out["report"] = report.save(ws, "hedge", out, text, graphs)
     return out, text, 0

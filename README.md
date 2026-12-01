@@ -198,8 +198,9 @@ backproof hedge --implied 0.7 --realised 0.5       # sell an option, hedge its d
 backproof web                     # http://127.0.0.1:8765
 ```
 
-Run checks and read reports with charts: equity and drawdown, the distributions behind the random-timing and noise checks,
-parameter maps, regimes. Everything is drawn by the page itself, with no outside service.
+Run checks and read reports with charts: candles with the trades marked, equity and drawdown, returns by month, rolling Sharpe
+and volatility, the clouds of noisy histories and of shuffled trades, the distributions behind the checks, parameter maps,
+correlations, the volatility smile and surface, regimes. Everything is drawn by the page itself, with no outside service.
 
 The page listens on this machine only and **has no password**; running a strategy executes your Python files. To read it from
 another machine, open an SSH tunnel, or put it behind a private proxy that authenticates (a personal VPN) and name that

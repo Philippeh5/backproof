@@ -92,7 +92,10 @@ def test_trade_order_changes_the_road_not_the_end():
     results = [0.05] * 20 + [-0.05] * 10  # losses all at the end: the deepest road to this result
     found, graph = stress.trade_order(tuple(engine.Round(0, 0, r) for r in results), 0)
     assert found["seen"] == pytest.approx(0.95**10 - 1) and found["median"] > found["seen"] and found["share_deeper"] == 0
-    assert sum(graph["counts"]) == stress.SHUFFLES
+    road, drawdowns = graph
+    assert sum(drawdowns["counts"]) == stress.SHUFFLES
+    ends = {k: v[-1] for k, v in road["bands"].items()}
+    assert max(ends.values()) - min(ends.values()) < 1e-5 and road["series"][0]["values"][-1] == pytest.approx(ends["p50"], abs=1e-5)
     assert stress.trade_order((engine.Round(0, 0, 0.1),) * 5, 0)[0]["status"] == "n/a"
 
 

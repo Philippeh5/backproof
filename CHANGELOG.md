@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0
+- Many more charts: candles with entries and exits, returns by month, rolling Sharpe and volatility, closed-trade results, clouds
+  of noisy histories and of shuffled trades, the variants behind the deflated Sharpe ratio and the overfitting ranks, correlations
+  and weights, the volatility smile and surface, Value at Risk limits, hedging outcomes, the gap between two markets.
+- Existing figures and verdicts are unchanged.
+
 ## 0.9.0
 - `stress`: closed trades, nearby settings, a parameter map, the same trades in other orders, results by market regime.
 - `backtest` reports closed trades, win rate and profit factor; every metrics table gains the Calmar ratio.

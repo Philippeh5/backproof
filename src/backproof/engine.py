@@ -17,7 +17,7 @@ from backproof.workspace import UsageError
 
 Bar = namedtuple("Bar", "date open high low close volume")
 Result = namedtuple("Result", "equity targets trades fees stops takes ambiguous rounds", defaults=(0, 0, 0, ()))
-Round = namedtuple("Round", "entered left result")  # one position from flat (or the opposite side) until it is closed
+Round = namedtuple("Round", "entered left result side", defaults=(1,))  # one position, from flat or the other side until closed
 DAY = pd.Timedelta(days=1)
 
 
@@ -94,7 +94,7 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
             was, now = abs(before) >= 1e-12, abs(units) >= 1e-12
             if was and (not now or np.sign(units) != np.sign(before)):  # closed, possibly turned to the other side
                 value = cash if not now else held_cash + before * price - abs(before) * price * fee
-                rounds.append(Round(opened[0], bar.date, value / opened[1] - 1))
+                rounds.append(Round(opened[0], bar.date, value / opened[1] - 1, int(np.sign(before))))
                 opened = (bar.date, value) if now else None
             elif now and not was:
                 opened = (bar.date, held_cash)
@@ -118,7 +118,7 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
                     paid += cost
                     trades += 1
                     units, entry = 0.0, None  # no new order until the strategy changes its answer
-                    rounds.append(Round(opened[0], bar.date, cash / opened[1] - 1))
+                    rounds.append(Round(opened[0], bar.date, cash / opened[1] - 1, int(side)))
                     opened = None
                     stops += kind == "stop"
                     takes += kind == "take"
@@ -126,9 +126,10 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
                     break
         value = cash + units * bar.close  # 2. mark to market
         if value <= 0:  # ruined: the account is closed
+            side_held = int(np.sign(units)) or 1
             cash, units, value = 0.0, 0.0, 0.0
             if opened:
-                rounds.append(Round(opened[0], bar.date, -1.0))
+                rounds.append(Round(opened[0], bar.date, -1.0, side_held))
                 opened = None
         equity.append(value)
         wanted = strategy.on_bar(bar)  # 3. decide, for tomorrow

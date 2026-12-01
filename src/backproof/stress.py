@@ -85,7 +85,10 @@ def trade_order(rounds, seed):
         peaks = np.maximum(np.maximum.accumulate(equity, axis=1), 1.0)
         return (equity / peaks - 1).min(axis=1)
 
-    others = np.concatenate([deepest(np.stack([rng.permutation(results) for _ in range(500)])) for _ in range(SHUFFLES // 500)])
+    tables = [np.stack([rng.permutation(results) for _ in range(500)]) for _ in range(SHUFFLES // 500)]
+    others = np.concatenate([deepest(t) for t in tables])
+    start = np.ones((SHUFFLES, 1))
+    paths = np.hstack([start, np.cumprod(1 + np.vstack(tables), axis=1)])
     seen = float(deepest(results[None, :])[0])
     middle, bad = float(np.median(others)), float(np.quantile(others, 0.05))
     out = {"trades": len(results), "seen": seen, "median": middle, "bad_case": bad, "share_deeper": float((others < seen).mean())}
@@ -93,7 +96,10 @@ def trade_order(rounds, seed):
                f"and 1 order in 20 goes beyond {bad:.0%}")
     graph = charts.distribution("Drawdown if the trades had come in another order", charts.histogram(others), seen, "order that happened",
                                 "Drawdown between closed trades; the daily one is deeper.", percent=True)
-    return {"status": "info", "summary": summary, **out}, graph
+    road = charts.fan("The same trades in other orders", list(range(len(results) + 1)), paths,
+                      np.concatenate([[1.0], np.cumprod(1 + results)]), "order that happened",
+                      "Account value (start = 1) after each closed trade. Every order ends at the same place; the way there differs.")
+    return {"status": "info", "summary": summary, **out}, [road, graph]
 
 
 def by_regime(prices, equity, config, periods):
@@ -148,13 +154,15 @@ def stress(cls, params, prices, config, detail=None):
     nearby = settings(cls, params, prices, config, detail, mine["sharpe"], periods)
     order, order_graph = trade_order(result.rounds, config["seed"])
     mood, mood_graph = by_regime(prices, result.equity, config, periods)
-    graphs = charts.curves({cls.__name__: result.equity, "Buy and hold": hold.equity})
+    graphs = [charts.candles("Price and trades", prices, result.rounds),
+              *charts.curves({cls.__name__: result.equity, "Buy and hold": hold.equity})]
     if nearby["variants"]:
         graphs.append(charts.bars("Sharpe ratio when one setting moves",
                                   [f"{r['setting']}={r['value']:g}" for r in nearby["variants"]],
                                   {"Nearby setting": [r["sharpe"] for r in nearby["variants"]]},
                                   note=f"Chosen settings: {mine['sharpe']:.2f}."))
-    graphs += [g for g in (parameter_map(cls, params, prices, config, detail, periods), order_graph, mood_graph) if g]
+    surface = parameter_map(cls, params, prices, config, detail, periods)
+    graphs += [g for g in (surface, *(order_graph or []), mood_graph) if g] + charts.trade_results(result.rounds)
     out = {"strategy": cls.__name__, "params": params, "start": str(prices.index[0].date()), "end": str(prices.index[-1].date()),
            "metrics": mine, "buy_and_hold": market, **stats, "settings": nearby, "trade_order": order, "regimes": mood,
            "rules_of_thumb": rules_of_thumb(stats, mine, market)}

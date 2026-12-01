@@ -91,10 +91,11 @@ let charts = [];  // [description, element] of the report on screen, redrawn whe
 function chartBlock(g) {
   const box = el("div", { class: "chart" });
   charts.push([g, box]);
-  const legend = g.series && g.series.length > 1 ? el("div", { class: "legend" }, g.series.map((s, i) => {
-    const key = svg("svg", { width: 14, height: 4, viewBox: "0 0 14 4" }, svg("rect", { width: 14, height: 4, rx: 2, fill: colour(i) }));
-    return el("span", {}, key, s.name);
-  })) : null;
+  const entry = (text, i, opacity = 1) => el("span", {}, svg("svg", { width: 14, height: g.type === "band" && opacity < 1 ? 10 : 4, viewBox: "0 0 14 10", preserveAspectRatio: "none" },
+    svg("rect", { width: 14, height: 10, rx: 2, fill: colour(i), "fill-opacity": opacity })), text);
+  const names = g.type === "band" ? [entry(g.series[0].name, 1), entry("median", 0), entry("25% to 75%", 0, 0.45), entry("5% to 95%", 0, 0.2)]
+    : g.series && g.series.length > 1 ? g.series.map((s, i) => entry(s.name, i)) : null;
+  const legend = names ? el("div", { class: "legend" }, names) : null;
   const data = el("details", {}, el("summary", {}, "Numbers"));
   data.addEventListener("toggle", () => { if (data.open && data.children.length === 1) data.append(table(...chartTable(g))); });
   return [el("h3", {}, g.title), legend, box, g.note ? el("p", { class: "soft" }, g.note) : null, data];
@@ -121,9 +122,10 @@ function view(r) {
   if (d.verdict && d.checks) {
     parts.push(el("div", { class: "grid" }, d.checks.map(c => {
       const at = graphs.findIndex(g => g.check === c.check);
-      const graph = at < 0 ? null : graphs.splice(at, 1)[0];
+      const mine = at < 0 ? [] : graphs.filter(g => g.check === c.check);
+      for (const g of mine) graphs.splice(graphs.indexOf(g), 1);
       return card(el("div", { class: "title" }, badge(c.status, { skipped: "SKIPPED", "n/a": "N/A" }[c.status]), el("h3", {}, c.check.replaceAll("_", " "))),
-        el("p", {}, c.summary), graph ? chartBlock(graph) : null);
+        el("p", {}, c.summary), mine.flatMap(chartBlock));
     })));
   }
   if (d.rules_of_thumb) {

@@ -40,6 +40,7 @@ def pbo(returns, blocks=12):
         chosen_in.append(train[best])
         chosen_out.append(test[best])
     ranks, chosen_in, chosen_out = map(np.array, (ranks, chosen_in, chosen_out))
-    return {"pbo": float((ranks <= 0.5).mean()), "splits": len(ranks), "median_relative_rank": float(np.median(ranks)),
+    counts, _ = np.histogram(ranks, bins=10, range=(0, 1))
+    return {"rank_counts": [int(c) for c in counts], "pbo": float((ranks <= 0.5).mean()), "splits": len(ranks), "median_relative_rank": float(np.median(ranks)),
             "chosen_sharpe_seen": float(chosen_in.mean()), "chosen_sharpe_unseen": float(chosen_out.mean()),
             "share_unseen_loss": float((chosen_out < 0).mean())}  # a variant that never moves loses nothing

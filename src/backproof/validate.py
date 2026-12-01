@@ -163,14 +163,17 @@ def judge_timing(real, others, copies, config):
 
 def perturbation(cls, params, prices, config, rng):
     runs, noise = config["validate"]["perturbations"], config["validate"]["noise"]
-    values = np.array([engine.metrics(engine.run(stats.perturb(prices, noise, rng), cls(**params), **costs(config)).equity,
-                                      periods_of(prices, config))["sharpe"] for _ in range(runs)])
+    paths = [engine.run(stats.perturb(prices, noise, rng), cls(**params), **costs(config)).equity for _ in range(runs)]
+    values = np.array([engine.metrics(e, periods_of(prices, config))["sharpe"] for e in paths])
     share = float((values > 0).mean())
     ok = share >= config["validate"]["min_positive_perturbations"]
     quantiles = [float(q) for q in np.quantile(values, [0.05, 0.5, 0.95])]
     return check("perturbed_prices", "pass" if ok else "fail",
                  f"Sharpe stays positive on {share:.0%} of {runs} noisy histories (median {quantiles[1]:.2f}, 5% worst {quantiles[0]:.2f})",
-                 share_positive=share, quantiles=quantiles, distribution=charts.histogram(values))
+                 share_positive=share, quantiles=quantiles, distribution=charts.histogram(values),
+                 fan=charts.fan("Equity on noisy price histories", [charts.day(d) for d in prices.index], np.array([e.to_numpy() for e in paths]),
+                                engine.run(prices, cls(**params), **costs(config)).equity.to_numpy(), "real prices",
+                                "The result should sit inside the cloud, and the cloud above where it started."))  # for the web page
 
 
 def split_point(prices, config):
@@ -205,10 +208,11 @@ def judge_deflated(mine, sharpes, config, periods, trials, cut, declared):
     else:  # a single trial: probability that the true Sharpe ratio is above zero
         probability, bar = stats.deflated_sharpe(mine, [-1e-12, 1e-12])
     ok = probability >= config["validate"]["min_deflated_sharpe"]
+    extra = {"distribution": charts.histogram(np.asarray(sharpes) * np.sqrt(periods))} if len(sharpes) > 1 else {}
     return check("deflated_sharpe", "pass" if ok else "fail",
                  f"{probability:.1%} probability of beating what luck gives over {trials} combination(s), before {cut:%Y-%m-%d}"
                  + ("" if declared else " (no grid declared: trials you ran elsewhere are not counted)"),
-                 probability=probability, luck_sharpe=float(bar * np.sqrt(periods)), trials=trials)
+                 probability=probability, luck_sharpe=float(bar * np.sqrt(periods)), trials=trials, **extra)
 
 
 def deflated(cls, params, prices, config):
