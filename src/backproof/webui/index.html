@@ -4,16 +4,25 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>backproof</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header><h1>backproof</h1><span id="dir" class="soft"></span></header>
-<main>
-<section class="card"><h2>Run</h2><form id="form" class="bar"></form><p id="error" class="bad" role="alert"></p></section>
-<section><h2>Runs</h2><div id="jobs" class="grid"></div></section>
-<section><h2>Reports</h2><div id="reports" class="bar"></div><article id="report" class="card" hidden></article></section>
-</main>
+<header>
+  <img src="/favicon.svg" alt="" width="28" height="28">
+  <div><h1>backproof</h1><p class="soft">Backtest a strategy, then try to prove the result wrong. Research only: no order is ever placed.</p></div>
+  <span id="dir" class="chip" hidden></span>
+</header>
+<div class="layout">
+  <aside>
+    <section class="card"><h2>Run</h2><form id="form"><p class="soft">Loading your strategies…</p></form><p id="error" class="bad" role="alert"></p></section>
+    <section id="runs" hidden><h2>Runs</h2><div id="jobs" class="stack"></div></section>
+    <section><h2>Reports</h2><div id="reports" class="stack"><p class="soft">Loading…</p></div></section>
+  </aside>
+  <main id="report"><div class="card empty"><p class="soft">Loading…</p></div></main>
+</div>
+<div id="tip" role="status" hidden></div>
+<script src="/charts.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

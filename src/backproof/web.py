@@ -1,7 +1,8 @@
 """A small local web page over the command line: run a check, read the reports.
 
-Listens on 127.0.0.1 only. Running a strategy executes your Python files, so this must never be exposed to a network; to use it
-from another machine, open an SSH tunnel.
+Listens on 127.0.0.1 only and answers only to that name. There is no password. Running a strategy executes your Python files,
+so never expose the page to a network you do not control. To use it from another machine, open an SSH tunnel, or put it behind a
+private proxy that authenticates (a personal VPN) and name that proxy's address with `--allow-host`.
 """
 import json
 import re
@@ -16,14 +17,15 @@ from urllib.parse import parse_qs, urlsplit
 from backproof import data, ml
 from backproof.workspace import UsageError, packaged
 
-RUNS = ("backtest", "validate", "compare", "optimize", "walk-forward", "overfit", "ml", "ml-cv")
-ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
+RUNS = ("backtest", "validate", "stress", "compare", "optimize", "walk-forward", "overfit", "ml", "ml-cv")
+ASSETS = {"/favicon.svg": ("favicon.svg", "image/svg+xml"), "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/charts.js": ("charts.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 MAX_PENDING = 5
 
 
 class App:
     def __init__(self, ws):
         self.ws, self.jobs, self.lock = ws, {}, threading.Lock()
+        self.listed, self.listed_for = None, None
 
     def command(self, *args):
         """Run the command line in a separate process: a crashing strategy cannot take the page down."""
@@ -33,12 +35,23 @@ class App:
         except (ValueError, IndexError):
             return 3, {"error": (out.stderr or out.stdout).strip()[-800:] or "no output"}
 
+    def strategies(self):
+        """`list-strategies`, run again only when a strategy file or the settings changed: it takes a few seconds."""
+        files = [*sorted(self.ws.strategies.glob("*.py")), self.ws.root / "backproof.json"]
+        state = tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in files if f.is_file())
+        if state != self.listed_for:
+            code, listed = self.command("list-strategies")
+            if code:
+                return listed
+            self.listed, self.listed_for = listed, state
+        return self.listed
+
     def overview(self):
-        code, listed = self.command("list-strategies")
+        listed = self.strategies()
         reports = sorted(self.ws.results.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True) if self.ws.results.is_dir() else []
         unreadable = {}
         files = data.listing(self.ws, unreadable)
-        return {"directory": str(self.ws.root), "strategies": listed.get("strategies", []), "errors": {**listed.get("errors", {}), **unreadable},
+        return {"directory": self.ws.root.name, "strategies": listed.get("strategies", []), "errors": {**listed.get("errors", {}), **unreadable},
                 "data": files, "default_symbol": self.ws.config["symbol"], "models": list(ml.MODELS),
                 "reports": [p.stem for p in reports[:200]]}
 
@@ -48,7 +61,7 @@ class App:
         if kind not in RUNS:
             raise UsageError("unknown command")
         symbols = {d["symbol"] for d in data.listing(self.ws)}
-        listed = self.command("list-strategies")[1].get("strategies", []) if kind not in ("ml", "ml-cv") else []
+        listed = self.strategies().get("strategies", []) if kind not in ("ml", "ml-cv") else []
         several = {s["name"] for s in listed if s.get("multi")}
         if body.get("strategy") in several:
             return self.multi_arguments(kind, body, symbols)
@@ -67,7 +80,7 @@ class App:
             raise UsageError("unknown strategy")
         args += ["-s", *chosen]
         if body.get("detail"):
-            if kind not in ("backtest", "validate") or body["detail"] not in symbols:
+            if kind not in ("backtest", "validate", "stress") or body["detail"] not in symbols:
                 raise UsageError("unknown detail file")
             args += ["--detail", body["detail"]]
         return args
@@ -108,11 +121,18 @@ class App:
         path = self.ws.results / f"{name}.md"
         if not path.is_file():
             return None
-        return {"name": name, "text": path.read_text("utf-8"), "picture": f"/picture/{name}.png" if path.with_suffix(".png").is_file() else None}
+        try:
+            found = json.loads(path.with_suffix(".json").read_text("utf-8"), parse_constant=lambda _: None)  # no NaN for a browser
+        except (OSError, ValueError):
+            found = None
+        return {"name": name, "text": path.read_text("utf-8"), "data": found if isinstance(found, dict) else None,
+                "picture": f"/picture/{name}.png" if path.with_suffix(".png").is_file() else None}
 
 
-def server(ws, port):
+def server(ws, port, allowed=()):
+    """`allowed`: other exact Host names the page answers to, for a private proxy in front of it."""
     app = App(ws)
+    threading.Thread(target=app.strategies, daemon=True).start()  # ready before the first visit
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -120,6 +140,12 @@ def server(ws, port):
 
         def send(self, code, body, kind="application/json"):
             payload = body if isinstance(body, bytes) else json.dumps(body, default=str).encode()
+            try:
+                self.reply(code, payload, kind)
+            except (BrokenPipeError, ConnectionResetError):  # the reader left
+                pass
+
+        def reply(self, code, payload, kind):
             self.send_response(code)
             for key, value in (("Content-Type", f"{kind}; charset=utf-8"), ("Content-Length", str(len(payload))), ("Cache-Control", "no-store"),
                                ("X-Content-Type-Options", "nosniff"), ("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")):
@@ -129,7 +155,7 @@ def server(ws, port):
 
         def local(self):
             real = self.server.server_address[1]
-            if self.headers.get("Host") in (f"127.0.0.1:{real}", f"localhost:{real}"):
+            if self.headers.get("Host") in (f"127.0.0.1:{real}", f"localhost:{real}", *allowed):
                 return True
             self.send(403, {"error": "host refused"})
             return False

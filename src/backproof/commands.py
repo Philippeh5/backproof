@@ -6,7 +6,7 @@ import sys
 import numpy as np
 import pandas as pd
 
-from backproof import data, engine, ml, mlcv, multi, optimize, report, strategy, validate
+from backproof import charts, data, engine, ml, mlcv, multi, optimize, report, strategy, stress, validate
 from backproof.quant import cointegration, garch, hedging, options, overfit, pairs, portfolio, regimes, risk
 from backproof.workspace import DEFAULTS, UsageError, create
 
@@ -81,14 +81,14 @@ def multi_backtest(a, ws, cls, params):
     hold = multi.run(frames, multi.Replay(equal), **costs)
     mine, reference = engine.metrics(result.equity, periods), engine.metrics(hold.equity, periods)
     name = key_for(ws, a, f"backtest_{cls.__name__}_{'_'.join(a.symbols)}")
-    picture = report.lines(ws, name, {cls.__name__: result.equity, "Equal weights, held": hold.equity}, "Equity",
-                           log=bool((result.equity > 0).all()))
+    graphs = charts.curves({cls.__name__: result.equity, "Equal weights, held": hold.equity})
+    picture = charts.picture(ws, name, graphs)
     out = {"strategy": cls.__name__, "params": {**cls.params, **params}, "markets": a.symbols, "metrics": mine, "trades": result.trades,
            "fees": result.fees, "equal_weights": reference, "plot": picture}
     text = (f"**{cls.__name__} on {', '.join(a.symbols)}**, {first.index[0]:%Y-%m-%d} to {first.index[-1]:%Y-%m-%d}\n\n"
             + report.table(report.METRIC_HEADERS, [report.metric_row(cls.__name__, mine, result.trades),
                                                    report.metric_row("Equal weights, held", reference, hold.trades)]))
-    out["report"] = report.save(ws, name, out, text)
+    out["report"] = report.save(ws, name, out, text, graphs)
     return out, text, 0
 
 
@@ -176,19 +176,23 @@ def backtest(a, ws):
     hold = engine.run(prices, validate.Replay([1.0] * len(prices)), **costs)
     mine, reference = engine.metrics(result.equity, periods), engine.metrics(hold.equity, periods)
     name = key_for(ws, a, f"backtest_{cls.__name__}_{symbol}")
-    picture = report.lines(ws, name, {cls.__name__: result.equity, "Buy and hold": hold.equity}, f"{symbol}: equity", log=bool((result.equity > 0).all()))
+    graphs = charts.curves({cls.__name__: result.equity, "Buy and hold": hold.equity}, f"{symbol}: equity")
+    picture = charts.picture(ws, name, graphs)
+    trades = engine.trade_stats(result.rounds)
     levels = instance(cls, params)
     has_levels = bool(levels.stop_loss or levels.take_profit)
     out = {"strategy": cls.__name__, "params": {**cls.params, **params}, "symbol": symbol, "start": str(prices.index[0].date()),
-           "end": str(prices.index[-1].date()), "metrics": mine, "trades": result.trades, "fees": result.fees, "buy_and_hold": reference, "plot": picture,
+           "end": str(prices.index[-1].date()), "metrics": mine, **trades, "trades": result.trades, "fees": result.fees, "buy_and_hold": reference, "plot": picture,
            "stops": result.stops, "targets_reached": result.takes, "ambiguous_bars": result.ambiguous, "detail": a.detail}
     text = (f"**{cls.__name__} on {symbol}**, {out['start']} to {out['end']}, fee {ws.config['fee']:.2%} and slippage {ws.config['slippage']:.2%}\n\n"
             + report.table(report.METRIC_HEADERS, [report.metric_row(cls.__name__, mine, result.trades), report.metric_row("Buy and hold", reference, hold.trades)])
+            + f"\n\nClosed trades: {trades['round_trips']} · won {report.ratio(trades['win_rate'], '.0%')} · "
+              f"profit factor {report.ratio(trades['profit_factor'])}"
             + (f"\n\n{result.stops} stops and {result.takes} targets; {result.ambiguous} bars reached both and were counted as stops."
                if has_levels else "")
             + ("\n\nThis strategy has no stop or target: --detail changes nothing." if detail is not None and not has_levels else "")
             + f"\n\nA backtest alone proves little: `backproof validate -s {cls.__name__}`")
-    out["report"] = report.save(ws, name, out, text)
+    out["report"] = report.save(ws, name, out, text, graphs)
     return out, text, 0
 
 
@@ -202,9 +206,10 @@ def compare(a, ws):
         curves[name] = result.equity
     rows.sort(key=lambda r: r["sharpe"], reverse=True)
     key = f"compare_{symbol}"
-    out = {"symbol": symbol, "results": rows, "plot": report.lines(ws, key, curves, f"{symbol}: equity", log=all((c > 0).all() for c in curves.values()))}
+    graphs = charts.curves(curves, f"{symbol}: equity")
+    out = {"symbol": symbol, "results": rows, "plot": charts.picture(ws, key, graphs)}
     text = f"**{symbol}**\n\n" + report.table(report.METRIC_HEADERS, [report.metric_row(r["strategy"], r, r["trades"]) for r in rows])
-    out["report"] = report.save(ws, key, out, text)
+    out["report"] = report.save(ws, key, out, text, graphs)
     return out, text, 0
 
 
@@ -213,12 +218,16 @@ def run_optimize(a, ws):
     symbol, label, prices = market_data(ws, a, cls)
     out = optimize.optimize(cls, prices, ws.config, a.metric, a.top)
     out["symbol"] = symbol
+    chart = out.pop("parameter_map")
+    graphs = [chart] if chart else None
+    if graphs:
+        charts.picture(ws, key_for(ws, a, f"optimize_{cls.__name__}_{symbol}"), graphs)
     rows = [(r["params"], f"{r['sharpe']:.2f}", report.percent(r["cagr"]), f"{r['out_of_sample']['sharpe']:.2f}", report.percent(r["out_of_sample"]["cagr"])) for r in out["top"]]
     shown = f" (showing {len(out['top'])}; --top for more)" if len(out["top"]) < out["combinations"] else ""
     text = (f"**{cls.__name__} on {label}**: {out['combinations']} combinations ranked by {a.metric} before {out['split']}{shown}; "
             "the right columns were not used to choose.\n\n"
             + report.table(["Parameters", "Sharpe (chosen on)", "Per year", "Sharpe (unseen)", "Per year (unseen)"], rows))
-    out["report"] = report.save(ws, key_for(ws, a, f"optimize_{cls.__name__}_{symbol}"), out, text)
+    out["report"] = report.save(ws, key_for(ws, a, f"optimize_{cls.__name__}_{symbol}"), out, text, graphs)
     return out, text, 0
 
 
@@ -228,14 +237,17 @@ def run_walk_forward(a, ws):
     out, equity = optimize.walk_forward(cls, prices, ws.config, a.train, a.test, a.metric)
     out["symbol"] = symbol
     key = key_for(ws, a, f"walkforward_{cls.__name__}_{symbol}")
-    out["plot"] = report.lines(ws, key, {"Unseen periods, stitched": equity}, f"{cls.__name__} on {label}: walk-forward")
+    graphs = charts.curves({"Unseen periods, stitched": equity}, f"{cls.__name__} on {label}: walk-forward")
+    graphs.append(charts.bars("Return of each unseen window", [w["from"] for w in out["windows"]],
+                              {"Return": [w["test_return"] for w in out["windows"]]}, percent=True))
+    out["plot"] = charts.picture(ws, key, graphs)
     text = (f"**{cls.__name__} on {label}**, parameters re-chosen on {a.train} bars, traded on the next {a.test}\n\n"
             + report.table(["From", "To", "Parameters", "Sharpe when chosen", "Return afterwards"],
                            [(w["from"], w["to"], w["params"], f"{w['train_sharpe']:.2f}", report.percent(w["test_return"])) for w in out["windows"]])
             + (f"\n\nThe last {out['unused_bars']} bars (from {out['unused_from']}) are left out: they do not fill a window of {a.test}."
                if out["unused_bars"] else "")
             + "\n\nOnly unseen periods:\n\n" + report.table(report.METRIC_HEADERS, [report.metric_row("Walk-forward", out["unseen"])]))
-    out["report"] = report.save(ws, key, out, text)
+    out["report"] = report.save(ws, key, out, text, graphs)
     return out, text, 0
 
 
@@ -244,18 +256,25 @@ def run_validate(a, ws):
     params = parameters(cls, a.param)
     instance(cls, params)
     if a.symbols or cls.multi:
-        out = multi.validate(cls, frames_of(ws, a, cls), ws.config, params)
+        frames = frames_of(ws, a, cls)
+        out = multi.validate(cls, frames, ws.config, params)
         symbol = "_".join(a.symbols)[:60]
+        equity = multi.run(frames, cls(**params), **validate.costs(ws.config)).equity
     else:
         symbol, prices = prices_of(ws, a)
-        out = validate.validate(cls, prices, ws.config, params, detail_of(ws, a, prices))
+        detail = detail_of(ws, a, prices)
+        out = validate.validate(cls, prices, ws.config, params, detail)
+        equity = engine.run(prices, cls(**params), detail=detail, **validate.costs(ws.config)).equity
     out["symbol"] = symbol
+    graphs = validation_charts(cls.__name__, out["checks"], equity)
     mark = {"pass": "PASS", "fail": "FAIL", "warn": "WARN", "skipped": "SKIP", "n/a": "N/A"}
     text = (f"**Validation of {cls.__name__} on {', '.join(a.symbols) if a.symbols else symbol}**, {out['start']} to {out['end']}, parameters {out['params'] or 'none'}\n\n"
             + report.table(["Check", "Result", "What was found"], [(c["check"], mark[c["status"]], c["summary"]) for c in out["checks"]])
             + f"\n\n**Verdict: {out['verdict'].upper()}**" + (f" (failed: {', '.join(out['failed'])})" if out["failed"] else "")
             + ("" if out["failed"] else "\n\nNot being rejected does not show that the strategy will make money."))
-    out["report"] = report.save(ws, key_for(ws, a, f"validate_{cls.__name__}_{symbol}"), out, text)
+    key = key_for(ws, a, f"validate_{cls.__name__}_{symbol}")
+    charts.picture(ws, key, graphs)
+    out["report"] = report.save(ws, key, out, text, graphs)
     return out, text, 1 if out["failed"] else 0
 
 
@@ -263,6 +282,48 @@ def option_inputs(**values):
     for name, value in values.items():
         if not np.isfinite(value) or (value <= 0 and name != "rate"):
             raise UsageError(f"--{name} must be a {'finite' if name == 'rate' else 'positive'} number")
+
+
+def validation_charts(name, checks, equity):
+    graphs = charts.curves({name: equity})
+    found = {c["check"]: c for c in checks}
+    costs = found.get("costs", {}).get("returns")
+    if costs:
+        graphs.append({**charts.bars("Total return as costs grow", list(costs), {"Return": list(costs.values())}, percent=True), "check": "costs"})
+    timing = found.get("random_timing", {})
+    if "distribution" in timing:
+        graphs.append({**charts.distribution("Sharpe ratio of the same positions at random times", timing["distribution"], timing["sharpe"],
+                                             "the strategy", "A result worth believing stands far to the right."), "check": "random_timing"})
+    noisy = found.get("perturbed_prices", {})
+    if "distribution" in noisy:
+        graphs.append({**charts.distribution("Sharpe ratio on noisy price histories", noisy["distribution"], 0.0, "zero",
+                                             "Share to the right of zero is what the check measures."), "check": "perturbed_prices"})
+    return graphs
+
+
+def run_stress(a, ws):
+    cls = single(strategy.get(ws, a.strategy))
+    params = parameters(cls, a.param)
+    instance(cls, params)
+    symbol, prices = prices_of(ws, a)
+    out, graphs = stress.stress(cls, params, prices, ws.config, detail_of(ws, a, prices))
+    out["symbol"] = symbol
+    key = key_for(ws, a, f"stress_{cls.__name__}_{symbol}")
+    out["plot"] = charts.picture(ws, key, graphs)
+    parts = [("closed trades", f"won {report.ratio(out['win_rate'], '.0%')}, profit factor {report.ratio(out['profit_factor'])}, "
+                               f"{out['round_trips']} closed"),
+             ("nearby settings", f"{out['settings']['status'].upper()}: {out['settings']['summary']}"),
+             ("order of trades", out["trade_order"]["summary"]), ("market regimes", out["regimes"]["summary"])]
+    text = (f"**Stress report: {cls.__name__} on {symbol}**, {out['start']} to {out['end']}, parameters {out['params'] or 'none'}\n\n"
+            + report.table(report.METRIC_HEADERS, [report.metric_row(cls.__name__, out["metrics"]),
+                                                   report.metric_row("Buy and hold", out["buy_and_hold"])])
+            + "\n\n" + report.table(["Question", "What was found"], parts)
+            + "\n\n" + report.table(["Rule of thumb", "Met", "Found"],
+                                     [(r["rule"], "yes" if r["met"] else "no", r["found"]) for r in out["rules_of_thumb"]])
+            + "\n\nThese figures describe how fragile a result is. They are not a verdict and were not calibrated as tests: "
+              f"`backproof validate -s {cls.__name__}` gives the verdict.")
+    out["report"] = report.save(ws, key, out, text, graphs)
+    return out, text, 0
 
 
 def price(a):
@@ -328,14 +389,15 @@ def run_pairs(a, ws):
     m = engine.metrics(equity, validate.periods_of(both, ws.config))
     key = f"pairs_{a.first}_{a.second}"
     tie = cointegration.engle_granger(x, y) if len(x) >= 60 else None
+    graphs = charts.curves({"Pairs strategy": equity}, f"{a.first} against {a.second}")
     out = {"pair": [a.first, a.second], "window": a.window, "entries": entries, "metrics": m, "cointegration": tie,
-           "plot": report.lines(ws, key, {"Pairs strategy": equity}, f"{a.first} against {a.second}")}
+           "plot": charts.picture(ws, key, graphs)}
     text = (report.table(report.METRIC_HEADERS, [report.metric_row(f"{a.first}/{a.second}", m, entries)])
             + (f"\n\nCointegration over the whole period: statistic {tie['statistic']:.2f} against {tie['critical']['5%']:.2f} at 5%: "
                + ("the two series are tied together." if tie["cointegrated_at_5%"] else "no evidence that the gap tends to close.") if tie else "")
             + "\n\nBorrowing and funding costs of the short side are not counted. The test above looks at the whole period, which the "
             "strategy could not have known in advance.")
-    out["report"] = report.save(ws, key, out, text)
+    out["report"] = report.save(ws, key, out, text, graphs)
     return out, text, 0
 
 
@@ -372,16 +434,18 @@ def run_regimes(a, ws):
                "stay_probability": float(trans[i, i]), "mean_stay_bars": float(stay[i])} for i, n in enumerate(("calm", "turbulent"))]
     key = f"regimes_{symbol}"
     broken = regimes.collapsed(train.to_numpy(), start, trans, mean, std)
+    graphs = [charts.line("Probability of the turbulent regime", {"Turbulent": 1 - calm}, percent=True),
+              charts.line(f"{symbol}: price", {symbol: prices.close}, log=True)]
     out = {"symbol": symbol, "fitted_before": str(cut.date()), "states": states, "collapsed": broken,
            "turbulent_probability_now": None if broken else float(1 - calm.iloc[-1]),
-           "plot": report.lines(ws, key, {"Probability of the turbulent regime": 1 - calm}, f"{symbol}: filtered probabilities")}
+           "plot": charts.picture(ws, key, graphs)}
     text = (f"**{symbol}**: two states fitted on the returns before {cut:%Y-%m-%d}. Each probability uses returns up to its date, but the "
             "states themselves were fitted on that whole first part.\n\n"
             + report.table(["Regime", "Mean per year", "Volatility per year", "Chance of staying", "Mean stay (bars)"],
                            [(s["regime"], f"{s['mean_per_year']:+.0%}", f"{s['volatility_per_year']:.0%}", f"{s['stay_probability']:.3f}", f"{s['mean_stay_bars']:.0f}") for s in states])
             + ("\n\nThe fit collapsed: one state covers only a few bars or identical returns (unchanged closes, an extreme bar). These "
                "figures do not describe market regimes." if broken else f"\n\nTurbulent regime today: {out['turbulent_probability_now']:.0%}"))
-    out["report"] = report.save(ws, key, out, text)
+    out["report"] = report.save(ws, key, out, text, graphs)
     return out, text, 0
 
 
@@ -398,8 +462,9 @@ def run_ml(a, ws):
     reference = engine.metrics(hold.equity, validate.periods_of(prices, ws.config))
     curves["Buy and hold"] = hold.equity
     key = f"ml_{symbol}"
+    graphs = charts.curves(curves, f"{symbol}: walk-forward models")
     out = {"symbol": symbol, "horizon": a.horizon, "train": a.train, "test": a.test, "results": rows, "buy_and_hold": reference,
-           "plot": report.lines(ws, key, curves, f"{symbol}: walk-forward models", log=all((c > 0).all() for c in curves.values()))}
+           "plot": charts.picture(ws, key, graphs)}
     limit = ws.config["validate"]["max_p_value"]
     text = (f"**{symbol}**, unseen periods from {start:%Y-%m-%d}: {a.train} bars of training, next {a.test} predicted, target {a.horizon} bars ahead\n\n"
             + report.table(["Model", "Return", "Sharpe", "Max drawdown", "Trades", "Accuracy", "Majority guess", "Random timings as good"],
@@ -407,14 +472,14 @@ def run_ml(a, ws):
                              f"{r['accuracy_of_always_guessing_the_majority']:.1%}", "never traded" if r["p_value"] is None else f"{r['p_value']:.1%}") for r in rows])
             + f"\n\nBuy and hold: {report.percent(reference['return'])}, Sharpe {reference['sharpe']:.2f}. A model whose last column is above {limit:.0%} "
             f"has not shown timing skill. With {len(rows)} model(s) tried, one passing by luck becomes more likely with each extra model.")
-    out["report"] = report.save(ws, key, out, text)
+    out["report"] = report.save(ws, key, out, text, graphs)
     return out, text, 0
 
 
 def run_web(a, ws):
     from backproof import web
     try:
-        httpd = web.server(ws, a.port)
+        httpd = web.server(ws, a.port, tuple(a.allow_host or ()))
     except OSError as e:
         raise UsageError(f"cannot listen on port {a.port}: {e.strerror}") from None
     url = f"http://127.0.0.1:{httpd.server_address[1]}"
@@ -471,14 +536,14 @@ def run_portfolio(a, ws):
         rows.append({"method": method, **engine.metrics(equity, validate.periods_of(closes, ws.config)), "last_weights": steps[-1]["weights"]})
         curves[method], history[method] = equity, steps
     key = "portfolio_" + "_".join(a.symbols)[:60]
-    out = {"symbols": a.symbols, "window": a.window, "rebalance": a.rebalance, "results": rows,
-           "plot": report.lines(ws, key, curves, "Portfolios", log=all((c > 0).all() for c in curves.values()))}
+    graphs = charts.curves(curves, "Portfolios")
+    out = {"symbols": a.symbols, "window": a.window, "rebalance": a.rebalance, "results": rows, "plot": charts.picture(ws, key, graphs)}
     text = (f"**{', '.join(a.symbols)}**: weights from the previous {a.window} bars, every {a.rebalance} bars, long only, costs on every trade\n\n"
             + report.table(["Method", "Total return", "Per year", "Volatility", "Sharpe", "Max drawdown", "Last weights"],
                            [(r["method"], report.percent(r["return"]), report.percent(r["cagr"]), f"{r['volatility']:.0%}", f"{r['sharpe']:.2f}",
                              f"{r['max_drawdown']:.0%}", ", ".join(f"{k} {v:.0%}" for k, v in r["last_weights"].items())) for r in rows])
             + "\n\nEqual weights are the reference: a method that does not beat them after costs has not earned its complexity.")
-    out["report"] = report.save(ws, key, out, text)
+    out["report"] = report.save(ws, key, out, text, graphs)
     return out, text, 0
 
 
@@ -535,10 +600,10 @@ def run_garch(a, ws):
     periods = validate.periods_of(prices, ws.config)
     ahead = np.sqrt(garch.forecast(logs.to_numpy(), params, a.horizon) * periods)
     key = f"garch_{symbol}"
+    graphs = [charts.line(f"{symbol}: volatility per year", {"GARCH": np.sqrt(predicted * periods),
+                                                             f"Rolling {a.window}": np.sqrt(rolling * periods).dropna()}, percent=True)]
     out = {"symbol": symbol, "fitted_before": str(cut.date()), "parameters": params, "qlike_unseen": losses,
-           "annualised_volatility_forecast": [float(v) for v in ahead],
-           "plot": report.lines(ws, key, {"GARCH volatility (annualised)": np.sqrt(predicted * periods),
-                                          f"Rolling {a.window}": np.sqrt(rolling * periods).dropna()}, f"{symbol}: volatility")}
+           "annualised_volatility_forecast": [float(v) for v in ahead], "plot": charts.picture(ws, key, graphs)}
     half = f"{params['half_life_bars']:.0f} bars" if params["half_life_bars"] else "none"
     text = (f"**{symbol}**: fitted before {cut:%Y-%m-%d}\n\n"
             + report.table(["omega", "alpha", "beta", "Persistence", "Half-life of a shock", "Long-run volatility"],
@@ -547,7 +612,7 @@ def run_garch(a, ws):
             + f"\n\nForecast quality on {len(kept)} later bars (QLIKE, lower is better): "
             + ", ".join(f"{k} {v:.4f}" for k, v in losses.items())
             + f"\n\nExpected volatility, next bar: {ahead[0]:.0%}; in {a.horizon} bars: {ahead[-1]:.0%}")
-    out["report"] = report.save(ws, key, out, text)
+    out["report"] = report.save(ws, key, out, text, graphs)
     return out, text, 0
 
 

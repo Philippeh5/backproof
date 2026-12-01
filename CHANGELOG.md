@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0
+- `stress`: closed trades, nearby settings, a parameter map, the same trades in other orders, results by market regime.
+- `backtest` reports closed trades, win rate and profit factor; every metrics table gains the Calmar ratio.
+- A new web page with interactive charts, in light and dark, readable on a phone. `web --allow-host` for a private proxy.
+- Every run stores its charts; PNG pictures now show equity and drawdown together.
+- The web page shows the folder's name rather than its full path, and no longer logs an error when a reader leaves.
+
 ## 0.8.1
 Errors found by an independent recomputation of the figures. **Some figures and statuses change.**
 - `var`: the next-bar forecast ignored the latest return; `next_day` values change (breaches and p-values do not).

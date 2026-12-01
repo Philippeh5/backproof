@@ -5,7 +5,7 @@
 import numpy as np
 import pandas as pd
 
-from backproof import engine, multi
+from backproof import charts, engine, multi
 from backproof.validate import build, combinations, costs, periods_of, split_point
 from backproof.workspace import UsageError
 
@@ -44,7 +44,24 @@ def optimize(cls, prices, config, metric="sharpe", top=10):
     for row in rows[:top]:
         later = run(prices, cls(**row["params"]), trade_from=cut, **costs(config))
         row["out_of_sample"] = engine.metrics(later.equity, periods_of(clock(prices), config))
-    return {"strategy": cls.__name__, "split": str(cut.date()), "metric": metric, "combinations": len(rows), "top": rows[:top]}
+    return {"strategy": cls.__name__, "split": str(cut.date()), "metric": metric, "combinations": len(rows), "top": rows[:top],
+            "parameter_map": parameter_map(cls, rows, metric)}
+
+
+def parameter_map(cls, rows, metric):
+    """The chosen metric over the two first settings of the grid, averaged over any others; None with a single setting."""
+    names = [n for n, v in cls.grid.items() if len(v) > 1][:2]
+    if len(names) < 2:
+        return None
+    across, down = names
+
+    def cell(x, y):
+        found = [r[metric] for r in rows if r["params"][across] == x and r["params"][down] == y]
+        return float(np.mean(found)) if found else None
+
+    return charts.heatmap(f"{metric} on the data used to choose", across, cls.grid[across], down, cls.grid[down],
+                          [[cell(x, y) for x in cls.grid[across]] for y in cls.grid[down]],
+                          "A good region is more believable than a single good cell." + (" Averaged over the other settings." if len(cls.grid) > 2 else ""))
 
 
 def walk_forward(cls, prices, config, train=730, test=180, metric="sharpe"):

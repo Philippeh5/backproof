@@ -18,6 +18,7 @@ Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says whic
 | Data | `backproof download-data BTCUSDT ETHUSDT --start 2019-01-01`, or drop a CSV (date,open,high,low,close,volume) in `data/` |
 | Backtest, compare | `backproof backtest -s MyIdea --param lookback=30`, `backproof compare -s A B` |
 | **Check a result** | `backproof validate -s MyIdea` |
+| How fragile it is | `backproof stress -s MyIdea` (nearby settings, order of trades, regimes; no verdict) |
 | Search parameters | `backproof optimize -s MyIdea`, `backproof walk-forward -s MyIdea` |
 | Intraday | `download-data X --interval 1h` (file `X-1h`), `--detail X-1m` on `backtest` and `validate` to replay stops |
 | Models | `backproof ml --models ridge logistic` (walk-forward, purged); a p-value above 5% means no timing skill shown |
@@ -38,6 +39,7 @@ Reports are written to `DIR/results/` (JSON, Markdown, PNG).
 - `--end` includes that day in analyses, and stops before it in `download-data`.
 - Markets compared bar by bar need the same bar length.
 - Settings in `backproof.json` outside their range are refused.
+- `calmar`, `win_rate` and `profit_factor` are `null` when they have no meaning.
 - A Sortino ratio of 0.00 can also mean that no bar lost money.
 - `download-data` merges with an existing file; it never shortens it.
 - A run with non-default dates, parameters or costs writes its own report file (a short code is appended).

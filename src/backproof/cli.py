@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 
 from backproof import __version__, commands
@@ -22,6 +23,12 @@ def port(text):
     if not 0 <= value <= 65535:
         raise argparse.ArgumentTypeError("a port is a number from 0 to 65535")
     return value
+
+
+def host(text):
+    if not re.fullmatch(r"[A-Za-z0-9.-]{1,200}(:\d{1,5})?", text):
+        raise argparse.ArgumentTypeError("a host name such as machine.example.net:8445")
+    return text
 
 
 class Parser(argparse.ArgumentParser):
@@ -92,6 +99,8 @@ def build_parser():
     p = detail(add("validate", commands.run_validate, "try to break a backtest: look-ahead, costs, luck, overfitting"))
     strategy(p)
     several(p)
+    p = detail(add("stress", commands.run_stress, "how fragile a result is: nearby settings, order of trades, market regimes"))
+    strategy(p)
     p = add("ml", commands.run_ml, "walk-forward machine learning models, compared with random timing")
     p.add_argument("--models", nargs="+", default=["ridge", "logistic"], choices=("ridge", "logistic", "forest", "boosting"))
     p.add_argument("--horizon", type=positive, default=5, help="bars ahead the model tries to predict")
@@ -172,7 +181,10 @@ def build_parser():
     p.add_argument("--steps", type=int, nargs="+", default=[5, 30, 120])
     p.add_argument("--cost", type=float, default=0.0005)
     p.add_argument("--scenarios", type=int, default=20000)
-    add("web", commands.run_web, "local web page to run checks and read reports").add_argument("--port", type=port, default=8765)
+    p = add("web", commands.run_web, "local web page to run checks and read reports")
+    p.add_argument("--port", type=port, default=8765)
+    p.add_argument("--allow-host", action="append", type=host, metavar="NAME[:PORT]",
+                   help="also answer to this Host name, for a private authenticating proxy; there is no password (see the README)")
     add("skill", skill, "print instructions for AI agents (SKILL.md)")
     return ap
 

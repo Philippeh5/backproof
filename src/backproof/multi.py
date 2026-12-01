@@ -8,7 +8,7 @@ from collections import namedtuple
 import numpy as np
 import pandas as pd
 
-from backproof import data, engine
+from backproof import charts, data, engine
 from backproof.quant import stats
 from backproof.strategy import Strategy
 from backproof.workspace import UsageError
@@ -152,14 +152,14 @@ def validate(cls, frames, config, params=None):
             others = np.array([engine.metrics(run(frames, Replay(pd.DataFrame(np.roll(held, shift, axis=0), table.index, table.columns)),
                                                   **costs(config)).equity, periods)["sharpe"] for shift in shifts])
             copies = np.array([np.array_equal(np.roll(held, shift, axis=0), held) for shift in shifts])
-            checks.append(judge_timing(real, others, copies, config))
+            checks.append({**judge_timing(real, others, copies, config), "distribution": charts.histogram(others)})
         noise, count = settings["noise"], settings["perturbations"]
         values = np.array([engine.metrics(run({s: stats.perturb(f, noise, rng) for s, f in frames.items()}, cls(**params), **costs(config)).equity,
                                           periods)["sharpe"] for _ in range(count)])  # independent noise on each market
         share = float((values > 0).mean())
         checks.append(check("perturbed_prices", "pass" if share >= settings["min_positive_perturbations"] else "fail",
                             f"Sharpe stays positive on {share:.0%} of {count} noisy histories (median {np.median(values):.2f})",
-                            share_positive=share))
+                            share_positive=share, distribution=charts.histogram(values)))
         cut = split_point(first, config)
         later = engine.metrics(run(frames, cls(**params), trade_from=cut, **costs(config)).equity, periods)["sharpe"]
         tail = {s: f.loc[cut:] for s, f in frames.items()}

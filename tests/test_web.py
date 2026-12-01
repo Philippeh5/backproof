@@ -85,3 +85,30 @@ def test_new_checks_run_from_the_page(site, body):
             break
         time.sleep(0.3)
     assert job["state"] == "done", job
+
+
+def test_one_more_name_is_accepted_exactly_and_nothing_near_it(ws):
+    name = "machine.example.net:8445"
+    httpd = web.server(ws, 0, (name,))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/api/jobs"
+    try:
+        assert call(url, headers={"Host": name})[0] == 200 and call(url)[0] == 200
+        for near in ("machine.example.net", "machine.example.net:8446", "evil.machine.example.net:8445", "machine.example.net.evil.com:8445",
+                     "machine.example.net.:8445", "evil.example"):
+            assert call(url, headers={"Host": near})[0] == 403, near
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_without_the_option_only_local_names_answer(site):
+    assert call(site + "/api/jobs", headers={"Host": "machine.example.net:8445"})[0] == 403
+
+
+@pytest.mark.parametrize("junk", ["a b", "a/b", "user@host", "http://x", "", "x:port", "x:1:2", "*"])
+def test_a_host_name_is_checked(junk):
+    from backproof import cli
+    with pytest.raises(Exception):
+        cli.host(junk)
+    assert cli.host("machine.example.net:8445") == "machine.example.net:8445"

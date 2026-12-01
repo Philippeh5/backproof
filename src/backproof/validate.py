@@ -7,7 +7,7 @@ import itertools
 import numpy as np
 import pandas as pd
 
-from backproof import data, engine
+from backproof import charts, data, engine
 from backproof.quant import overfit, stats
 from backproof.strategy import Strategy
 from backproof.workspace import UsageError
@@ -140,7 +140,7 @@ def random_control(cls, params, prices, config, rng, detail=None):
     others = np.array([engine.metrics(engine.run(prices, Replay(np.roll(targets, shift), like=cls(**params)), detail=detail, **costs(config)).equity,
                                       periods)["sharpe"] for shift in shifts])
     copies = np.array([np.array_equal(np.roll(targets, shift), targets) for shift in shifts])
-    return judge_timing(real, others, copies, config)
+    return {**judge_timing(real, others, copies, config), "distribution": charts.histogram(others)}
 
 
 def judge_timing(real, others, copies, config):
@@ -170,7 +170,7 @@ def perturbation(cls, params, prices, config, rng):
     quantiles = [float(q) for q in np.quantile(values, [0.05, 0.5, 0.95])]
     return check("perturbed_prices", "pass" if ok else "fail",
                  f"Sharpe stays positive on {share:.0%} of {runs} noisy histories (median {quantiles[1]:.2f}, 5% worst {quantiles[0]:.2f})",
-                 share_positive=share, quantiles=quantiles)
+                 share_positive=share, quantiles=quantiles, distribution=charts.histogram(values))
 
 
 def split_point(prices, config):

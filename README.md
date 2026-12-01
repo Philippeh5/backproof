@@ -81,6 +81,16 @@ A classic moving-average crossover, profitable over the whole demo history, does
 `validate` runs the strategy several hundred times: allow about a minute on 2,500 daily bars, more for several markets, and
 several minutes on a few years of hourly bars.
 
+## How fragile is it?
+
+```bash
+backproof stress -s SmaCross       # nearby settings, order of the trades, calm and turbulent markets
+```
+
+It reports win rate and profit factor of the closed trades, what happens when each setting moves a little, how deep the
+drawdown could have been with the same trades in another order, and the result in each market regime. It gives no verdict and
+none of its figures was calibrated as a test: see [docs/stress.md](docs/stress.md).
+
 ## Intraday data, stops and targets
 
 A strategy may set `stop_loss` and `take_profit`. After one of them, the engine stays flat until `on_bar` answers something
@@ -188,8 +198,12 @@ backproof hedge --implied 0.7 --realised 0.5       # sell an option, hedge its d
 backproof web                     # http://127.0.0.1:8765
 ```
 
-Run checks and read reports in the browser. It listens on your machine only, because running a strategy executes Python; from
-another computer, use an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 host`).
+Run checks and read reports with charts: equity and drawdown, the distributions behind the random-timing and noise checks,
+parameter maps, regimes. Everything is drawn by the page itself, with no outside service.
+
+The page listens on this machine only and **has no password**; running a strategy executes your Python files. To read it from
+another machine, open an SSH tunnel, or put it behind a private proxy that authenticates (a personal VPN) and name that
+address: `backproof web --allow-host machine.example.net:8445`. Never expose it to the public internet.
 
 ## Commands
 
@@ -197,7 +211,7 @@ another computer, use an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 host`).
 |---|---|
 | Set up | `init`, `show-config`, `new-strategy`, `list-strategies` |
 | Data | `download-data`, `download-options`, `list-data`, or drop your own CSV in `data/` |
-| Research | `backtest`, `compare`, `validate`, `optimize`, `walk-forward`, `overfit`, `ml`, `ml-cv` |
+| Research | `backtest`, `compare`, `validate`, `stress`, `optimize`, `walk-forward`, `overfit`, `ml`, `ml-cv` |
 | Quant tools | `price` (Black-Scholes, Monte Carlo, Greeks), `iv`, `surface`, `hedge`, `garch`, `pairs`, `cointegration`, `portfolio`, `var`, `regimes` |
 | Interfaces | `web`, and `skill`, which prints instructions for AI agents |
 

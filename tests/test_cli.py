@@ -28,7 +28,7 @@ OFFLINE = [["show-config"], ["list-strategies"], ["list-data"], ["backtest", "-s
            ["iv", "--premium", "8", "--spot", "100", "--strike", "100", "--days", "365"], ["surface"], ["pairs", "DEMO_B", "DEMO_A"], ["var"],
            ["regimes"], ["skill"], ["overfit", "-s", "Momentum", "--blocks", "8"], ["ml-cv", "--models", "ridge"],
            ["cointegration", "DEMO_A", "DEMO_B"], ["portfolio", "DEMO_A", "DEMO_B", "DEMO_C"],
-           ["garch"], ["hedge", "--scenarios", "500"], ["backtest", "-s", "CrossMomentum", "--symbols", "DEMO_A", "DEMO_B"],
+           ["garch"], ["hedge", "--scenarios", "500"], ["stress", "-s", "SmaCross"], ["backtest", "-s", "CrossMomentum", "--symbols", "DEMO_A", "DEMO_B"],
            ["optimize", "-s", "CrossMomentum", "--symbols", "DEMO_A", "DEMO_B"], ["walk-forward", "-s", "CrossMomentum", "--symbols", "DEMO_A", "DEMO_B"],
            ["overfit", "-s", "CrossMomentum", "--symbols", "DEMO_A", "DEMO_B", "--blocks", "8"]]
 

@@ -17,20 +17,26 @@ async function api(path, body) {
   return j;
 }
 const plain = t => t.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
+function table(head, rows) {
+  return el("div", { class: "wrap" }, el("table", {}, el("tr", {}, head.map(c => el("th", {}, c))), rows.map(r => el("tr", {}, r.map(c => el("td", {}, c))))));
+}
 function markdown(text) {
   const box = el("div"), lines = text.split("\n");
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].startsWith("|")) {
       const rows = [];
-      while (i < lines.length && lines[i].startsWith("|")) rows.push(lines[i++].split("|").slice(1, -1).map(c => c.trim()));
+      while (i < lines.length && lines[i].startsWith("|")) rows.push(lines[i++].split("|").slice(1, -1).map(c => plain(c.trim())));
       i--;
-      box.append(el("div", { class: "wrap" }, el("table", {}, el("tr", {}, rows[0].map(c => el("th", {}, plain(c)))),
-        rows.slice(2).map(r => el("tr", {}, r.map(c => el("td", { class: c === "FAIL" ? "bad" : c === "PASS" ? "good" : null }, plain(c))))))));
+      box.append(table(rows[0], rows.slice(2)));
     } else if (lines[i].trim()) box.append(el("p", {}, plain(lines[i])));
   }
   return box;
 }
-const COMMANDS = [["validate", "Validate"], ["backtest", "Backtest"], ["compare", "Compare"], ["optimize", "Optimize"], ["walk-forward", "Walk-forward"], ["overfit", "Overfitting probability"], ["ml", "ML walk-forward"], ["ml-cv", "ML cross-validation"]];
+
+/* ---------- the run form ---------- */
+const COMMANDS = [["validate", "Validate: try to break it"], ["backtest", "Backtest"], ["stress", "Stress report"], ["compare", "Compare strategies"],
+  ["optimize", "Optimize"], ["walk-forward", "Walk-forward"], ["overfit", "Overfitting probability"], ["ml", "ML walk-forward"], ["ml-cv", "ML cross-validation"]];
+const SEVERAL = ["validate", "backtest", "optimize", "walk-forward", "overfit"];
 let overview;
 function field(label, id, options, multiple = false, selected = []) {
   return el("label", {}, label, el("select", { id, multiple, size: multiple ? Math.min(options.length, 5) : null },
@@ -38,9 +44,9 @@ function field(label, id, options, multiple = false, selected = []) {
 }
 function buildForm(keep = {}) {
   const command = keep.command || "validate";
-  const multiOk = ["validate", "backtest", "optimize", "walk-forward", "overfit"].includes(command);
+  const multiOk = SEVERAL.includes(command);
   const names = overview.strategies.filter(s => multiOk || !s.multi).map(s => [s.name, s.multi ? `${s.name} (several markets)` : s.name]);
-  const picked = names.some(n => n[0] === keep.strategy) ? keep.strategy : "SmaCross";
+  const picked = names.some(n => n[0] === keep.strategy) ? keep.strategy : names.some(n => n[0] === "SmaCross") ? "SmaCross" : (names[0] || [""])[0];
   const several = multiOk && overview.strategies.some(s => s.name === picked && s.multi);
   const symbols = overview.data.map(d => [d.symbol, `${d.symbol} (${d.rows} bars)`]);
   const parts = [field("Command", "command", COMMANDS, false, [command])];
@@ -49,7 +55,9 @@ function buildForm(keep = {}) {
   else parts.push(field("Strategy", "strategy", names, false, [picked]));
   if (several) parts.push(field("Markets (choose at least two)", "symbols", symbols, true, symbols.filter(s => /^DEMO_/.test(s[0])).map(s => s[0])));
   else parts.push(field("Data", "symbol", symbols, false, [keep.symbol || overview.default_symbol]));
-  if (!several && (command === "validate" || command === "backtest")) parts.push(field("Finer data (optional)", "detail", [["", "none"], ...symbols], false, [keep.detail || ""]));
+  if (!several && ["validate", "backtest", "stress"].includes(command)) parts.push(field("Finer data (optional)", "detail", [["", "none"], ...symbols], false, [keep.detail || ""]));
+  const about = overview.strategies.find(s => s.name === picked);
+  if (about && about.doc && !["compare", "ml", "ml-cv"].includes(command)) parts.push(el("p", { class: "soft" }, about.doc));
   parts.push(el("button", { class: "main", type: "submit" }, "Run"));
   $("#form").replaceChildren(...parts);
   const again = () => buildForm({ command: $("#command").value, symbol: $("#symbol") ? $("#symbol").value : undefined,
@@ -67,32 +75,119 @@ $("#form").addEventListener("submit", async e => {
   if ($("#strategies")) body.strategies = chosen("strategies");
   if ($("#models")) body.models = chosen("models");
   if ($("#detail") && $("#detail").value) body.detail = $("#detail").value;
-  try { $("#error").textContent = ""; await api("/api/run", body); poll(); } catch (err) { $("#error").textContent = err.message; }
+  try { $("#error").textContent = ""; const job = await api("/api/run", body); watched = job.id; poll(); } catch (err) { $("#error").textContent = err.message; }
 });
-async function show(name) {
-  const r = await api("/api/report?name=" + encodeURIComponent(name));
-  $("#report").replaceChildren(el("h2", {}, r.name), markdown(r.text), r.picture ? el("img", { src: r.picture + "?" + Date.now(), alt: r.name }) : "");
-  $("#report").hidden = false;
-  $("#report").scrollIntoView({ behavior: "smooth" });
+
+/* ---------- a report ---------- */
+const KINDS = { backtest: "Backtest", validate: "Validation", stress: "Stress report", compare: "Comparison", optimize: "Parameter search",
+  walkforward: "Walk-forward", overfit: "Overfitting", ml: "ML walk-forward", mlcv: "ML cross-validation", pairs: "Pairs", var: "Value at Risk",
+  regimes: "Regimes", garch: "Volatility", portfolio: "Portfolios", surface: "Volatility surface", cointegration: "Cointegration", hedge: "Hedging" };
+const label = name => { const [kind, ...rest] = name.split("_"); return [KINDS[kind] || kind, rest.join(" ")]; };
+const percent = v => v === null || v === undefined ? "—" : `${v > 0 ? "+" : ""}${(v * 100).toFixed(1)}%`;
+const fixed = v => v === null || v === undefined ? "—" : v.toFixed(2);
+const MARK = { pass: "✓", yes: "✓", fail: "✕", fragile: "✕", rejected: "✕", warn: "!", no: "!" };
+const badge = (status, text) => el("span", { class: `badge ${status}` }, MARK[status] ? `${MARK[status]} ` : "", text || status.toUpperCase());
+let charts = [];  // [description, element] of the report on screen, redrawn when the width changes
+function chartBlock(g) {
+  const box = el("div", { class: "chart" });
+  charts.push([g, box]);
+  const legend = g.series && g.series.length > 1 ? el("div", { class: "legend" }, g.series.map((s, i) => {
+    const key = svg("svg", { width: 14, height: 4, viewBox: "0 0 14 4" }, svg("rect", { width: 14, height: 4, rx: 2, fill: colour(i) }));
+    return el("span", {}, key, s.name);
+  })) : null;
+  const data = el("details", {}, el("summary", {}, "Numbers"));
+  data.addEventListener("toggle", () => { if (data.open && data.children.length === 1) data.append(table(...chartTable(g))); });
+  return [el("h3", {}, g.title), legend, box, g.note ? el("p", { class: "soft" }, g.note) : null, data];
 }
+const card = (...kids) => el("div", { class: "card" }, ...kids);
+function tiles(d) {
+  const m = d.metrics || d.unseen;
+  if (!m || m.sharpe === undefined) return null;
+  const items = [["Total return", percent(m.return)], ["Per year", percent(m.cagr)], ["Sharpe", fixed(m.sharpe)], ["Max drawdown", percent(m.max_drawdown)], ["Calmar", fixed(m.calmar)]];
+  if (d.round_trips !== undefined) items.push(["Closed trades", String(d.round_trips)],
+    ["Win rate", d.win_rate === null ? "—" : `${(d.win_rate * 100).toFixed(0)}%`], ["Profit factor", fixed(d.profit_factor)]);
+  return el("div", { class: "tiles" }, items.map(([k, v]) => el("div", { class: "tile" }, el("span", {}, k), el("b", {}, v))));
+}
+function view(r) {
+  const d = r.data || {}, graphs = [...(d.charts || [])], parts = [];
+  const [kind, about] = label(r.name);
+  parts.push(el("div", { class: "title" }, el("h2", {}, d.strategy ? `${kind}: ${d.strategy}` : kind),
+    el("span", { class: "soft" }, [d.symbol || about, d.start && `${d.start} to ${d.end}`].filter(Boolean).join(" · "))));
+  if (d.verdict) {
+    parts.push(el("div", { class: `banner ${d.verdict === "rejected" ? "rejected" : ""}` }, el("strong", {}, d.verdict === "rejected" ? "✕ Rejected" : "Not rejected"),
+      el("p", {}, d.verdict === "rejected" ? `Failed: ${d.failed.join(", ").replaceAll("_", " ")}.` : "These checks did not break it. That does not show it will make money.")));
+  }
+  parts.push(tiles(d));
+  if (d.verdict && d.checks) {
+    parts.push(el("div", { class: "grid" }, d.checks.map(c => {
+      const at = graphs.findIndex(g => g.check === c.check);
+      const graph = at < 0 ? null : graphs.splice(at, 1)[0];
+      return card(el("div", { class: "title" }, badge(c.status, { skipped: "SKIPPED", "n/a": "N/A" }[c.status]), el("h3", {}, c.check.replaceAll("_", " "))),
+        el("p", {}, c.summary), graph ? chartBlock(graph) : null);
+    })));
+  }
+  if (d.rules_of_thumb) {
+    const answer = (title, found) => card(el("div", { class: "title" }, found.status ? badge(found.status) : null, el("h3", {}, title)), el("p", {}, found.summary));
+    parts.push(el("div", { class: "grid" }, answer("Nearby settings", d.settings), answer("Order of the trades", d.trade_order), answer("Market regimes", d.regimes),
+      card(el("h3", {}, "Rules of thumb"), d.rules_of_thumb.map(x => el("p", {}, badge(x.met ? "yes" : "no", x.met ? "MET" : "NOT MET"), ` ${x.rule}: ${x.found}`)),
+        el("p", { class: "soft" }, "Meeting them proves little. These figures are not a verdict."))));
+  }
+  if (graphs.length) parts.push(el("div", { class: "grid" }, graphs.map(g => card(chartBlock(g)))));
+  const text = markdown(r.text), picture = r.picture ? el("img", { class: "picture", src: `${r.picture}?${Date.now()}`, alt: r.name }) : null;
+  if ((d.charts || []).length) parts.push(card(el("details", {}, el("summary", {}, "Full text report"), text)));
+  else parts.push(card(text, picture));
+  return parts.filter(Boolean);
+}
+const redraw = () => charts.forEach(([g, box]) => drawChart(g, box));
+let current = null, resizing;
+async function show(name, scroll = true) {
+  const r = await api("/api/report?name=" + encodeURIComponent(name));
+  current = name;
+  charts = [];
+  tip();
+  $("#report").replaceChildren(...view(r));
+  redraw();
+  for (const b of document.querySelectorAll("#reports button")) b.setAttribute("aria-current", String(b.dataset.name === name));
+  if (scroll && window.innerWidth <= 820) $("#report").scrollIntoView({ behavior: "smooth" });
+}
+window.addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(redraw, 150); });
+window.addEventListener("scroll", () => tip(), { passive: true });
+
+/* ---------- lists ---------- */
 async function refresh() {
   overview = await api("/api/overview");
   $("#dir").textContent = overview.directory;
-  $("#reports").replaceChildren(...overview.reports.map(n => el("button", { onclick: () => show(n) }, n)));
+  $("#dir").hidden = false;
+  $("#reports").replaceChildren(...overview.reports.map(n => {
+    const [kind, about] = label(n);
+    return el("button", { type: "button", "data-name": n, "aria-current": String(n === current), onclick: () => show(n) }, kind, el("small", {}, about));
+  }));
+  if (!overview.reports.length) {
+    $("#reports").replaceChildren(el("p", { class: "soft" }, "No report yet."));
+    $("#report").replaceChildren(el("div", { class: "card" }, el("h2", {}, "Nothing to show yet"),
+      el("p", {}, "Choose a strategy and a data file, then press Run. Validate is the one that tries to break a result.")));
+  }
   const broken = Object.entries(overview.errors).map(([f, why]) => `${f} did not load: ${why}`);
   if (broken.length) $("#error").textContent = broken.join(" · ");
 }
-let timer, finished = -1;
+let timer, finished = -1, watched = null;
+const reportOf = j => j.result && j.result.report ? j.result.report.split(/[\\/]/).pop().replace(/\.md$/, "") : null;
 async function poll() {
   clearTimeout(timer);
   const jobs = await api("/api/jobs");
-  $("#jobs").replaceChildren(...jobs.map(j => el("div", { class: "card" }, el("strong", { class: j.state === "done" ? "good" : j.state === "failed" || j.state === "rejected" ? "bad" : null }, j.state),
-    el("div", { class: "soft" }, j.command),
-    j.result && j.result.error ? el("p", { class: "bad" }, j.result.error) : null,
-    j.result && j.result.verdict ? el("p", {}, `${j.result.verdict}${j.result.failed.length ? ": " + j.result.failed.join(", ") : ""}`) : null,
-    j.result && j.result.report ? el("button", { onclick: () => show(j.result.report.split(/[\\/]/).pop().replace(/\.md$/, "")) }, "Open report") : null)));
+  $("#runs").hidden = !jobs.length;
+  $("#jobs").replaceChildren(...jobs.slice(0, 5).map(j => el("div", { class: "card" },
+    el("div", { class: "title" }, badge(j.state === "done" ? "pass" : j.state, j.state.toUpperCase()), reportOf(j) ? el("button", { type: "button", onclick: () => show(reportOf(j)) }, "Open report") : null),
+    el("div", { class: "soft" }, j.command), j.result && j.result.error ? el("p", { class: "bad" }, j.result.error) : null)));
   const count = jobs.filter(j => !["waiting", "running"].includes(j.state)).length;
   if (count !== finished) { finished = count; await refresh(); }
+  const mine = jobs.find(j => j.id === watched);
+  if (mine && reportOf(mine)) { watched = null; await show(reportOf(mine)); }
   if (count !== jobs.length) timer = setTimeout(poll, 1500);
 }
-(async () => { await refresh(); buildForm(); await poll(); })().catch(e => { $("#error").textContent = e.message; });
+(async () => {
+  await refresh();
+  buildForm();
+  if (overview.reports.length) await show(overview.reports[0], false);
+  await poll();
+})().catch(e => { $("#error").textContent = e.message; });

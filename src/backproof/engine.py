@@ -16,7 +16,8 @@ import pandas as pd
 from backproof.workspace import UsageError
 
 Bar = namedtuple("Bar", "date open high low close volume")
-Result = namedtuple("Result", "equity targets trades fees stops takes ambiguous", defaults=(0, 0, 0))
+Result = namedtuple("Result", "equity targets trades fees stops takes ambiguous rounds", defaults=(0, 0, 0, ()))
+Round = namedtuple("Round", "entered left result")  # one position from flat (or the opposite side) until it is closed
 DAY = pd.Timedelta(days=1)
 
 
@@ -68,6 +69,7 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
     equity, targets = [], []
     stop, take = getattr(strategy, "stop_loss", None), getattr(strategy, "take_profit", None)
     entry, stops, takes, ambiguous = None, 0, 0, 0
+    rounds, opened = [], None  # opened: (date, account value just before the position was taken)
     fine = None
     if detail is not None and (stop or take):
         step = prices.index.to_series().diff().median()
@@ -83,12 +85,19 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
             if delta > 0 and units >= 0:  # a long never spends more than the cash it has, fee included
                 delta = min(delta, max(cash, 0) / (price * (1 + fee)))
             cost = abs(delta) * price * fee
-            before = units
+            before, held_cash = units, cash
             cash -= delta * price + cost
             units += delta
             paid += cost
             trades += abs(delta) > 1e-12  # asking to stay flat after a stop is not a trade
             pending = None
+            was, now = abs(before) >= 1e-12, abs(units) >= 1e-12
+            if was and (not now or np.sign(units) != np.sign(before)):  # closed, possibly turned to the other side
+                value = cash if not now else held_cash + before * price - abs(before) * price * fee
+                rounds.append(Round(opened[0], bar.date, value / opened[1] - 1))
+                opened = (bar.date, value) if now else None
+            elif now and not was:
+                opened = (bar.date, held_cash)
             if abs(units) < 1e-12:
                 entry = None
             elif entry is None or np.sign(units) != np.sign(before):
@@ -109,6 +118,8 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
                     paid += cost
                     trades += 1
                     units, entry = 0.0, None  # no new order until the strategy changes its answer
+                    rounds.append(Round(opened[0], bar.date, cash / opened[1] - 1))
+                    opened = None
                     stops += kind == "stop"
                     takes += kind == "take"
                     ambiguous += bool(both)
@@ -116,6 +127,9 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
         value = cash + units * bar.close  # 2. mark to market
         if value <= 0:  # ruined: the account is closed
             cash, units, value = 0.0, 0.0, 0.0
+            if opened:
+                rounds.append(Round(opened[0], bar.date, -1.0))
+                opened = None
         equity.append(value)
         wanted = strategy.on_bar(bar)  # 3. decide, for tomorrow
         if isinstance(wanted, (str, bytes)) or (wanted is not None and np.ndim(wanted) != 0):
@@ -130,12 +144,23 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
     targets = pd.Series(targets, index=prices.index)
     if start is not None:
         series, targets = series.loc[start:], targets.loc[start:]
-    return Result(series, targets, int(trades), float(paid), int(stops), int(takes), int(ambiguous))
+    return Result(series, targets, int(trades), float(paid), int(stops), int(takes), int(ambiguous), tuple(rounds))
 
 
 def compound(cash, returns, start):
     """Equity from the returns of consecutive bars, beginning with `cash` at the close of the bar before the first one."""
     return pd.concat([pd.Series([float(cash)], index=[start]), cash * (1 + returns).cumprod()])
+
+
+def trade_stats(rounds):
+    """Figures on closed positions. A ratio that has no meaning (no trade, or no losing one) is None, not zero."""
+    results = np.array([r.result for r in rounds], dtype=float)
+    won, lost = results[results > 0], results[results < 0]
+    return {"round_trips": len(results),
+            "win_rate": float(len(won) / len(results)) if len(results) else None,
+            "profit_factor": float(won.sum() / -lost.sum()) if len(lost) else None,
+            "average_win": float(won.mean()) if len(won) else None,
+            "average_loss": float(lost.mean()) if len(lost) else None}
 
 
 def max_drawdown(equity):
@@ -153,11 +178,14 @@ def metrics(equity, periods=365.25):
     total = equity.iloc[-1] / equity.iloc[0] - 1
     std = r.std() if len(r) > 1 else 0.0
     downside = np.sqrt((np.minimum(r, 0) ** 2).mean()) if len(r) else 0.0
+    cagr = float((1 + total) ** (1 / years) - 1) if total > -1 else -1.0
+    drawdown = max_drawdown(equity)
     return {
         "return": float(total),
-        "cagr": float((1 + total) ** (1 / years) - 1) if total > -1 else -1.0,
+        "cagr": cagr,
         "volatility": float(std * np.sqrt(periods)),
         "sharpe": float(r.mean() / std * np.sqrt(periods)) if std > 1e-12 else 0.0,
         "sortino": float(r.mean() / downside * np.sqrt(periods)) if downside > 1e-12 else 0.0,
-        "max_drawdown": max_drawdown(equity),
+        "max_drawdown": drawdown,
+        "calmar": float(cagr / -drawdown) if drawdown < -1e-12 and np.isfinite(cagr) else None,
     }
