@@ -47,7 +47,7 @@ def test_fees_only_reduce_and_drawdown_by_hand(ws):
     assert engine.max_drawdown([100, 120, 90, 130, 65, 80]) == pytest.approx(-0.5)
 
 
-@pytest.mark.parametrize("bad", ["../x", ".hidden", "a/b", "", "x" * 40])
+@pytest.mark.parametrize("bad", ["../x", ".hidden", "a/b", "", "x" * 70])
 def test_symbols_cannot_leave_the_data_folder(ws, bad):
     with pytest.raises(Exception, match="invalid symbol"):
         data.load(ws, bad)

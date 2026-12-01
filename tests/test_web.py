@@ -112,3 +112,27 @@ def test_a_host_name_is_checked(junk):
     with pytest.raises(Exception):
         cli.host(junk)
     assert cli.host("machine.example.net:8445") == "machine.example.net:8445"
+
+
+@pytest.mark.parametrize("body", [
+    {"command": "download-data", "exchange": "binance", "pairs": ["BTC/USDT"], "timeframes": ["1d"], "days": 30},
+    {"command": "download-data", "exchange": "kraken", "pairs": ["BTC/USD", "ETH/USD"], "timeframes": ["1h", "1d"], "days": 3650, "futures": False},
+    {"command": "download-data", "exchange": "binanceusdm", "pairs": ["BTC/USDT:USDT"], "timeframes": ["4h"], "days": 5, "futures": True}])
+def test_the_download_form_builds_a_safe_command(ws, body):
+    args = web.App(ws).download_arguments(body)
+    assert args[:2] == ["download-data", "--exchange"] and "--max-pairs" in args and "--days" in args and not any(a.startswith("--erase") for a in args)
+
+
+@pytest.mark.parametrize("body", [
+    {"command": "download-data", "exchange": "coingecko", "pairs": ["bitcoin/usd"], "timeframes": ["1d"], "days": 30},
+    {"command": "download-data", "exchange": "binance", "pairs": [".*/USDT"], "timeframes": ["1d"], "days": 30},
+    {"command": "download-data", "exchange": "binance", "pairs": ["BTC/USDT --erase"], "timeframes": ["1d"], "days": 30},
+    {"command": "download-data", "exchange": "binance", "pairs": ["A/B"] * 21, "timeframes": ["1d"], "days": 30},
+    {"command": "download-data", "exchange": "binance", "pairs": ["BTC/USDT"], "timeframes": ["1m", "5m", "15m", "30m"], "days": 30},
+    {"command": "download-data", "exchange": "binance", "pairs": ["BTC/USDT"], "timeframes": ["7h"], "days": 30},
+    {"command": "download-data", "exchange": "binance", "pairs": ["BTC/USDT"], "timeframes": ["1d"], "days": 4000},
+    {"command": "download-data", "exchange": "binance", "pairs": ["BTC/USDT"], "timeframes": ["1d"], "days": "30"},
+    {"command": "download-data", "exchange": "../x", "pairs": ["BTC/USDT"], "timeframes": ["1d"], "days": 30},
+    {"command": "download-data", "exchange": "binance", "pairs": [], "timeframes": ["1d"], "days": 30}])
+def test_the_download_form_refuses_what_could_be_abused(site, body):
+    assert call(site + "/api/run", body)[0] == 400

@@ -8,7 +8,7 @@ import sys
 from backproof import __version__, commands
 from backproof.workspace import UsageError, Workspace
 
-NEEDS_NO_WORKSPACE = {"init", "price", "iv", "skill"}
+NEEDS_NO_WORKSPACE = {"init", "price", "iv", "skill", "list-exchanges"}
 
 
 def positive(text):
@@ -77,11 +77,36 @@ def build_parser():
     add("new-strategy", commands.new_strategy, "write a strategy template").add_argument("name")
     add("list-strategies", commands.list_strategies, "strategies found in the user directory")
     add("list-data", commands.list_data, "price files available")
-    p = add("download-data", commands.download_data, "completed candles from Binance public data (daily unless --interval says otherwise)")
-    p.add_argument("symbols", nargs="+", metavar="SYMBOL")
-    p.add_argument("--start", default="2019-01-01", help="first date (default 2019-01-01)")
-    p.add_argument("--end", help="stop before this date (default: now)")
-    p.add_argument("--interval", default="1d", choices=("1m", "5m", "15m", "30m", "1h", "4h", "1d"))
+    add("list-exchanges", commands.list_exchanges, "exchanges that can be downloaded from")
+    for name, func, text in (("list-markets", commands.list_markets, "markets of an exchange"), ("list-pairs", commands.list_pairs, "pairs of an exchange")):
+        p = add(name, func, text)
+        p.add_argument("--exchange")
+        p.add_argument("--trading-mode", choices=("spot", "futures"), default="spot")
+        p.add_argument("--quote", help="only this quote currency, for example USDT")
+        p.add_argument("--base", help="only this base currency")
+        p.add_argument("--all", action="store_true", help="also markets that no longer trade")
+    add("list-timeframes", commands.list_timeframes, "bar lengths an exchange gives").add_argument("--exchange")
+    p = add("new-config", commands.new_config, "set the exchange, pairs and bar lengths in backproof.json")
+    p.add_argument("--exchange")
+    p.add_argument("--pairs", nargs="+")
+    p.add_argument("--timeframes", nargs="+")
+    p = add("download-data", commands.download_data, "download candles from an exchange into price files, and keep them up to date")
+    p.add_argument("symbols", nargs="*", metavar="PAIR", help="BTC/USDT, or BTCUSDT for Binance spot; more can be given with --pairs")
+    p.add_argument("--exchange", help="binance (built in, spot), any other exchange (needs the exchanges extra), or coingecko (default: the one in backproof.json)")
+    p.add_argument("--pairs", nargs="+", default=[], help="pairs, or patterns such as '.*/USDT' for every active market (default: the whitelist in backproof.json)")
+    p.add_argument("--timeframes", "--interval", nargs="+", dest="timeframes", metavar="BAR", help="bar lengths, for example 1h 4h 1d (default: backproof.json)")
+    p.add_argument("--days", type=positive, help="the last N days")
+    p.add_argument("--timerange", help="YYYYMMDD-YYYYMMDD, YYYYMMDD- or -YYYYMMDD")
+    p.add_argument("--start", help="first date, YYYY-MM-DD (nothing given: 2019-01-01 for bars of 4 hours or more, 30 days for shorter ones)")
+    p.add_argument("--end", help="stop before this date, YYYY-MM-DD (default: now)")
+    p.add_argument("--new-pairs-days", type=positive, help="for a pair without a file, download this many days")
+    p.add_argument("--prepend", action="store_true", help="when the period starts before the stored data, download that earlier part too")
+    p.add_argument("--erase", action="store_true", help="start the files again instead of completing them")
+    p.add_argument("--trading-mode", choices=("spot", "futures"), default="spot", help="which markets a pattern stands for")
+    p.add_argument("--include-inactive-pairs", action="store_true", help="patterns also match markets that no longer trade")
+    p.add_argument("--max-pairs", type=positive, default=50, help="refuse more pairs than this (default 50)")
+    p.add_argument("--max-bars", type=positive, default=20_000_000, help="refuse a request of more candles than this (default 20 million)")
+    p.add_argument("--data-format", default="csv", choices=("csv", "feather", "parquet", "json", "hdf5"), help="only csv is supported")
     add("download-options", commands.download_options, "option quotes from Deribit public data").add_argument("--currency", default="BTC", choices=("BTC", "ETH"))
     def detail(p):
         p.add_argument("--detail", help="finer data of the same market, e.g. BTCUSDT-1m, to replay stops and targets")

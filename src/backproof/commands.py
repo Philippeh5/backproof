@@ -6,7 +6,7 @@ import sys
 import numpy as np
 import pandas as pd
 
-from backproof import charts, data, engine, ml, mlcv, multi, optimize, report, strategy, stress, validate
+from backproof import charts, data, download, engine, ids, ml, mlcv, multi, optimize, report, strategy, stress, validate
 from backproof.quant import cointegration, garch, hedging, options, overfit, pairs, portfolio, regimes, risk
 from backproof.workspace import DEFAULTS, UsageError, create
 
@@ -141,24 +141,81 @@ def list_strategies(a, ws):
 def list_data(a, ws):
     errors = {}
     rows = data.listing(ws, errors)
-    text = report.table(["Symbol", "Bars", "First", "Last"], [tuple(r.values()) for r in rows])
+    text = report.table(["File", "Bars", "First", "Last", "Exchange", "Pair", "Bar"],
+                        [(r["symbol"], r["rows"], r["first"][:16], r["last"][:16], r["exchange"] or "—", r["pair"] or "—", r["timeframe"] or "—") for r in rows])
     for name, why in errors.items():
         print(f"warning: {name} could not be read: {why}", file=sys.stderr)
     return rows, text, 0
 
 
+def exchange_of(ws, a):
+    return a.exchange or ws.config["exchange"]["name"]
+
+
 def download_data(a, ws):
-    rows, failed = [], []
-    for symbol in a.symbols:
-        try:
-            rows.append(data.download(ws, symbol, a.start, a.interval, a.end))
-        except UsageError as e:
-            failed.append(f"{symbol}: {e}")
-    if failed:
-        saved = ", ".join(r["symbol"] for r in rows) or "nothing"
-        raise UsageError("; ".join(failed) + f" (saved: {saved})")
-    text = report.table(["Symbol", "Bars", "First", "Last", "Kept from the earlier file"], [tuple(r.values()) for r in rows])
+    if a.data_format != "csv":
+        raise UsageError(f"--data-format {a.data_format}: only csv is supported; price files are plain CSV")
+    exchange = exchange_of(ws, a)
+    pairs = [*(ids.legacy_pair(s) if exchange == "binance" else ids.check_pair(s) for s in a.symbols), *a.pairs]
+    pairs = pairs or ws.config["exchange"]["pair_whitelist"]
+    if not pairs:
+        raise UsageError("no pair: name some (BTC/USDT, or a pattern such as '.*/USDT'), or set pair_whitelist in backproof.json (`backproof new-config`)")
+    frames = a.timeframes or ws.config["timeframes"]
+    first, last = download.window(a.days, a.timerange, a.start, a.end, frames[0])
+    rows = download.run(ws, exchange, pairs, frames, first, last, a.prepend, a.erase, a.trading_mode == "futures", a.include_inactive_pairs,
+                        a.max_pairs, a.max_bars, new_days=a.new_pairs_days)
+    text = report.table(["Pair", "Bars", "New", "Total", "First", "Last", "Gaps"],
+                        [(r["pair"], r["timeframe"], r["added"], r["rows"], r["first"][:16], r["last"][:16], r["gaps"]) for r in rows])
     return rows, text, 0
+
+
+def list_exchanges(a):
+    from backproof import providers
+    found = providers.names()
+    return [{"exchange": n, "note": t} for n, t in found], report.table(["Exchange", ""], found), 0
+
+
+def market_rows(a, ws):
+    from backproof import providers
+    rows = providers.get(exchange_of(ws, a), ws.root).markets(a.trading_mode == "futures")
+    return [m for m in rows if (a.all or m["active"]) and (not a.quote or m["quote"] == a.quote) and (not a.base or m["base"] == a.base)]
+
+
+def list_markets(a, ws):
+    rows = market_rows(a, ws)
+    return rows, f"{len(rows)} markets\n\n" + report.table(["Pair", "Base", "Quote", "Active"], [(m["pair"], m["base"], m["quote"], m["active"]) for m in rows]), 0
+
+
+def list_pairs(a, ws):
+    rows = sorted(m["pair"] for m in market_rows(a, ws))
+    return rows, f"{len(rows)} pairs\n\n" + ", ".join(rows), 0
+
+
+def list_timeframes(a, ws):
+    from backproof import providers
+    frames = providers.get(exchange_of(ws, a), ws.root).timeframes()
+    return frames, ", ".join(frames), 0
+
+
+def new_config(a, ws):
+    import json
+    config = json.loads((ws.root / "backproof.json").read_text("utf-8"))
+    if a.exchange:
+        config["exchange"] = {**config.get("exchange", {}), "name": a.exchange}
+    if a.pairs:
+        config["exchange"] = {**config.get("exchange", {}), "pair_whitelist": a.pairs}
+    if a.timeframes:
+        config["timeframes"] = a.timeframes
+    path = ws.root / "backproof.json"
+    before = path.read_text("utf-8")
+    path.write_text(json.dumps(config, indent=2) + "\n", "utf-8")
+    from backproof.workspace import Workspace
+    try:
+        made = Workspace(ws.root)  # refuses what the rules do not allow
+    except UsageError:
+        path.write_text(before, "utf-8")  # the file is left as it was
+        raise
+    return made.config, "backproof.json now says:\n```json\n" + json.dumps({k: made.config[k] for k in ("exchange", "timeframes")}, indent=2) + "\n```", 0
 
 
 def download_options(a, ws):

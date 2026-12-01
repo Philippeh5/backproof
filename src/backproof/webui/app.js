@@ -66,6 +66,24 @@ function buildForm(keep = {}) {
   if ($("#strategy")) $("#strategy").addEventListener("change", again);
 }
 const chosen = id => [...$("#" + id).selectedOptions].map(o => o.value);
+const rebuild = () => buildForm({ command: $("#command") ? $("#command").value : undefined, symbol: $("#symbol") ? $("#symbol").value : undefined,
+  strategy: $("#strategy") ? $("#strategy").value : undefined });
+function buildDownload() {
+  const bars = ["1m", "5m", "15m", "30m", "1h", "4h", "1d"];
+  $("#download").replaceChildren(
+    field("Exchange", "dl-exchange", overview.exchanges.map(e => [e, e]), false, [overview.exchange]),
+    el("label", {}, "Pairs (separated by commas)", el("input", { type: "text", id: "dl-pairs", placeholder: "BTC/USDT, ETH/USDT", value: "BTC/USDT" })),
+    field("Bar lengths", "dl-bars", bars.map(b => [b, b]), true, ["1d"]),
+    el("label", {}, "Last days", el("input", { type: "number", id: "dl-days", min: 1, max: 3650, value: 365 })),
+    el("label", {}, el("span", {}, el("input", { type: "checkbox", id: "dl-futures" }), " perpetual futures (pairs like BTC/USDT:USDT)")),
+    el("button", { class: "main", type: "submit" }, "Download"));
+}
+$("#download").addEventListener("submit", async e => {
+  e.preventDefault();
+  const body = { command: "download-data", exchange: $("#dl-exchange").value, pairs: $("#dl-pairs").value.split(/[\s,]+/).filter(Boolean),
+    timeframes: chosen("dl-bars"), days: Number.parseInt($("#dl-days").value, 10), futures: $("#dl-futures").checked };
+  try { $("#download-error").textContent = ""; await api("/api/run", body); poll(); } catch (err) { $("#download-error").textContent = err.message; }
+});
 $("#form").addEventListener("submit", async e => {
   e.preventDefault();
   const body = { command: $("#command").value };
@@ -180,9 +198,10 @@ async function poll() {
   $("#runs").hidden = !jobs.length;
   $("#jobs").replaceChildren(...jobs.slice(0, 5).map(j => el("div", { class: "card" },
     el("div", { class: "title" }, badge(j.state === "done" ? "pass" : j.state, j.state.toUpperCase()), reportOf(j) ? el("button", { type: "button", onclick: () => show(reportOf(j)) }, "Open report") : null),
-    el("div", { class: "soft" }, j.command), j.result && j.result.error ? el("p", { class: "bad" }, j.result.error) : null)));
+    el("div", { class: "soft" }, j.command), j.result && j.result.error ? el("p", { class: "bad" }, j.result.error) : null,
+    Array.isArray(j.result) ? el("p", {}, `${j.result.length} file(s) up to date: ${j.result.map(r => `${r.pair} ${r.timeframe} (+${r.added})`).join(", ")}`) : null)));
   const count = jobs.filter(j => !["waiting", "running"].includes(j.state)).length;
-  if (count !== finished) { finished = count; await refresh(); }
+  if (count !== finished) { finished = count; await refresh(); if (overview) rebuild(); }
   const mine = jobs.find(j => j.id === watched);
   if (mine && reportOf(mine)) { watched = null; await show(reportOf(mine)); }
   if (count !== jobs.length) timer = setTimeout(poll, 1500);
@@ -190,6 +209,7 @@ async function poll() {
 (async () => {
   await refresh();
   buildForm();
+  buildDownload();
   if (overview.reports.length) await show(overview.reports[0], false);
   await poll();
 })().catch(e => { $("#error").textContent = e.message; });

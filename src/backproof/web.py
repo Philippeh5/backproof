@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 from backproof import data, ml
 from backproof.workspace import UsageError, packaged
 
+DOWNLOAD_PAIRS, DOWNLOAD_BARS, DOWNLOAD_DAYS = 20, ("1m", "5m", "15m", "30m", "1h", "4h", "1d"), 3650
 RUNS = ("backtest", "validate", "stress", "compare", "optimize", "walk-forward", "overfit", "ml", "ml-cv")
 ASSETS = {"/favicon.svg": ("favicon.svg", "image/svg+xml"), "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/charts.js": ("charts.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 MAX_PENDING = 5
@@ -46,6 +47,12 @@ class App:
             self.listed, self.listed_for = listed, state
         return self.listed
 
+    def exchanges(self):
+        if not hasattr(self, "_exchanges"):
+            code, found = self.command("list-exchanges")
+            self._exchanges = [e["exchange"] for e in found if e["exchange"] not in ("coingecko", "...")] if code == 0 and isinstance(found, list) else ["binance"]
+        return self._exchanges
+
     def overview(self):
         listed = self.strategies()
         reports = sorted(self.ws.results.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True) if self.ws.results.is_dir() else []
@@ -53,11 +60,14 @@ class App:
         files = data.listing(self.ws, unreadable)
         return {"directory": self.ws.root.name, "strategies": listed.get("strategies", []), "errors": {**listed.get("errors", {}), **unreadable},
                 "data": files, "default_symbol": self.ws.config["symbol"], "models": list(ml.MODELS),
+                "exchanges": self.exchanges(), "exchange": self.ws.config["exchange"]["name"],
                 "reports": [p.stem for p in reports[:200]]}
 
     def arguments(self, body):
         """Only known commands with values checked against what exists reach the command line."""
         kind = body.get("command")
+        if kind == "download-data":
+            return self.download_arguments(body)
         if kind not in RUNS:
             raise UsageError("unknown command")
         symbols = {d["symbol"] for d in data.listing(self.ws)}
@@ -84,6 +94,22 @@ class App:
                 raise UsageError("unknown detail file")
             args += ["--detail", body["detail"]]
         return args
+
+    def download_arguments(self, body):
+        """Public candles only: no key is ever used from this page, and the amount is limited."""
+        exchange, pairs, frames, days = body.get("exchange"), body.get("pairs"), body.get("timeframes"), body.get("days")
+        if not isinstance(exchange, str) or not re.fullmatch(r"[a-z0-9_]{2,40}", exchange) or exchange == "coingecko":
+            raise UsageError("choose an exchange that gives public candles")
+        if not isinstance(pairs, list) or not 0 < len(pairs) <= DOWNLOAD_PAIRS or any(
+                not isinstance(p, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,40}/[A-Za-z0-9._-]{1,40}(:[A-Za-z0-9._-]{1,40})?", p) for p in pairs):
+            raise UsageError(f"give 1 to {DOWNLOAD_PAIRS} pairs written like BTC/USDT (no patterns here)")
+        if not isinstance(frames, list) or not 0 < len(frames) <= 3 or any(f not in DOWNLOAD_BARS for f in frames):
+            raise UsageError("choose 1 to 3 bar lengths")
+        if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= DOWNLOAD_DAYS:
+            raise UsageError(f"days: a whole number from 1 to {DOWNLOAD_DAYS}")
+        mode = ["--trading-mode", "futures"] if body.get("futures") is True else []
+        return ["download-data", "--exchange", exchange, "--pairs", *pairs, "--timeframes", *frames, "--days", str(days),
+                "--max-pairs", str(DOWNLOAD_PAIRS), "--max-bars", "3000000", *mode]
 
     def multi_arguments(self, kind, body, symbols):
         if kind not in ("backtest", "validate", "optimize", "walk-forward", "overfit"):

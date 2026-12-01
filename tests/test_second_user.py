@@ -188,23 +188,6 @@ def test_one_unreadable_file_does_not_hide_the_others(home, odd):
     assert any(r["symbol"] == "DEMO_A" for r in overview["data"]) and "empty.csv" in overview["errors"]
 
 
-def test_a_failed_download_names_what_was_saved(tmp_path, monkeypatch, capsys):
-    from backproof import cli
-    from test_first_user import candle
-
-    def answer(url):
-        if "NOPE" in url:
-            raise UsageError("download failed: HTTP Error 400")
-        return [candle(d) for d in range(1, 4)]
-
-    create(tmp_path)
-    monkeypatch.setattr(data, "_get", answer)
-    code = cli.main(["--dir", str(tmp_path), "download-data", "AAA", "NOPE", "BBB", "--start", "2024-01-01"])
-    err = capsys.readouterr().err
-    assert code == 2 and "saved: AAA, BBB" in err and "NOPE" in err
-    assert (tmp_path / "data" / "BBB.csv").is_file()
-
-
 def test_walk_forward_says_what_it_left_out(home):
     code, out = run(home, "walk-forward", "-s", "Momentum", "--train", "730", "--test", "180", "--json")
     found = json.loads(out)

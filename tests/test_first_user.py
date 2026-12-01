@@ -1,6 +1,5 @@
 """Mistakes a first-time user actually made, each of which once passed silently or crashed."""
 import json
-from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
@@ -61,36 +60,6 @@ def test_symbol_hints(ws):
     for typed in ("demo_a", "DEMO_A.csv"):
         with pytest.raises(UsageError, match="did you mean DEMO_A"):
             data.load(ws, typed)
-
-
-def candle(day):
-    t = int(datetime(2024, 1, day, tzinfo=timezone.utc).timestamp() * 1000)
-    return [t, "10", "12", "9", "11", "100", t + 86_399_999]
-
-
-def test_a_new_download_never_shortens_a_history(ws, monkeypatch):
-    path = ws.data / "KEEP.csv"
-    monkeypatch.setattr(data, "_get", lambda url: [candle(d) for d in range(1, 8)])
-    data.download(ws, "KEEP", "2024-01-01")
-    monkeypatch.setattr(data, "_get", lambda url: [candle(d) for d in range(6, 10)])
-    out = data.download(ws, "KEEP", "2024-01-06")
-    assert (out["rows"], out["first"], out["last"], out["kept_from_before"]) == (9, "2024-01-01", "2024-01-09", 5)
-    assert len(data.load(ws, "KEEP")) == 9
-    path.unlink()
-
-
-def test_a_download_that_would_leave_a_hole_is_refused(ws, monkeypatch):
-    path = ws.data / "HOLE.csv"
-    monkeypatch.setattr(data, "_get", lambda url: [candle(d) for d in range(1, 4)])
-    data.download(ws, "HOLE", "2024-01-01")
-    before = path.read_text()
-    monkeypatch.setattr(data, "_get", lambda url: [candle(d) for d in range(6, 9)])
-    with pytest.raises(UsageError, match="hole"):
-        data.download(ws, "HOLE", "2024-01-06")
-    assert path.read_text() == before
-    monkeypatch.setattr(data, "_get", lambda url: [candle(d) for d in range(4, 6)])
-    assert data.download(ws, "HOLE", "2024-01-04")["rows"] == 5  # the very next candle is no hole
-    path.unlink()
 
 
 def test_levels_set_from_parameters_are_seen_everywhere(ws, quick):

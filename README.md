@@ -81,6 +81,18 @@ A classic moving-average crossover, profitable over the whole demo history, does
 `validate` runs the strategy several hundred times: allow about a minute on 2,500 daily bars, more for several markets, and
 several minutes on a few years of hourly bars.
 
+## Data from exchanges
+
+```bash
+backproof download-data --exchange kraken --pairs BTC/USD ETH/USD --timeframes 1h 1d --days 90
+backproof list-pairs --exchange binance --quote USDT
+```
+
+Pairs, bar lengths, a period or a pattern such as `".*/USDT"`, for Binance and about a hundred other exchanges
+(`pip install 'backproof[exchanges]'`), and CoinGecko with your own paid key in a `.env` file. Updates continue from the last candle,
+files are never shortened, and no key is needed for public candles. See [docs/data.md](docs/data.md) and, for how this relates to
+Freqtrade, [docs/freqtrade-parity.md](docs/freqtrade-parity.md).
+
 ## How fragile is it?
 
 ```bash

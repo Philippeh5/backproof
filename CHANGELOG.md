@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.0
+- `download-data` rewritten around exchanges: any exchange of the ccxt library (`pip install 'backproof[exchanges]'`) besides the
+  built-in Binance spot source and CoinGecko (your own paid key), several pairs and bar lengths at once, patterns such as `.*/USDT`,
+  futures markets, `--days`, `--timerange`, `--prepend`, `--erase`, `--new-pairs-days`. Updates continue from the last candle.
+- Files are written whole or not at all; gaps in an exchange's data are reported; very large requests are refused until accepted.
+- `list-exchanges`, `list-markets`, `list-pairs`, `list-timeframes`, `new-config`; `list-data` shows exchange, pair and bar.
+- Settings: `exchange` (name, whitelist, blacklist) and `timeframes`. Keys go in a `.env` file; a key in `backproof.json` is refused,
+  and so are Freqtrade settings that backproof does not run yet.
+- The web page downloads public data (limited to 20 pairs and 10 years).
+- **Changed:** `download-data` starting from a later `--start` now continues from the last stored candle instead of refusing; a
+  `--start` is no longer defaulted to 2019-01-01 for bars shorter than 4 hours.
+
 ## 0.10.0
 - Many more charts: candles with entries and exits, returns by month, rolling Sharpe and volatility, closed-trade results, clouds
   of noisy histories and of shuffled trades, the variants behind the deflated Sharpe ratio and the overfitting ranks, correlations

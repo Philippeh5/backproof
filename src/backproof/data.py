@@ -9,18 +9,16 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 
+from backproof import ids
 from backproof.workspace import UsageError
 
 COLUMNS = ["open", "high", "low", "close", "volume"]
-BINANCE = "https://data-api.binance.vision/api/v3/klines?symbol={s}&interval={i}&limit=1000&startTime={t}"
-INTERVALS = ("1m", "5m", "15m", "30m", "1h", "4h", "1d")
-MAX_BARS = 1_000_000
 DETAIL_TOLERANCE = 0.002
 DERIBIT = "https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency={c}&kind=option"
 
 
 def check_symbol(symbol):
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,30}", symbol) or symbol.startswith("."):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", symbol) or symbol.startswith("."):
         raise UsageError(f"invalid symbol: {symbol!r}")
     return symbol
 
@@ -57,6 +55,7 @@ def check_date(text, option):
 
 def load(ws, symbol, start=None, end=None):
     first, last = check_date(start, "--start"), check_date(end, "--end")
+    symbol = ids.resolve(symbol)  # `kraken:BTC/USD@1h` stands for the file kraken.BTC_USD-1h
     path = ws.data / f"{check_symbol(symbol)}.csv"
     available = {p.stem for p in ws.data.glob("*.csv")}
     if symbol not in available:  # exact name, also on file systems that ignore case
@@ -133,7 +132,9 @@ def listing(ws, errors=None):
             head = pd.read_csv(path, nrows=0).columns
             if "close" in head:
                 dates = pd.read_csv(path, usecols=["date"]).date
-                out.append({"symbol": path.stem, "rows": len(dates), "first": str(dates.iloc[0]), "last": str(dates.iloc[-1])})
+                exchange, pair, frame = ids.parse(path.stem)
+                out.append({"symbol": path.stem, "rows": len(dates), "first": str(dates.iloc[0]), "last": str(dates.iloc[-1]),
+                            "exchange": exchange, "pair": pair, "timeframe": frame})
         except (ValueError, KeyError, IndexError, OSError) as e:
             if errors is not None:
                 errors[path.name] = str(e)
@@ -146,60 +147,6 @@ def _get(url):
             return json.load(r)
     except (urllib.error.URLError, TimeoutError, ValueError) as e:
         raise UsageError(f"download failed: {e}") from None
-
-
-def download(ws, symbol, start="2019-01-01", interval="1d", end=None):
-    """Completed candles from Binance's public market data (no account, no key). Intraday files are named SYMBOL-1h.csv."""
-    if interval not in INTERVALS:
-        raise UsageError(f"interval must be one of {', '.join(INTERVALS)}")
-    try:
-        t = int(datetime.fromisoformat(start).replace(tzinfo=timezone.utc).timestamp() * 1000)
-        now = int(datetime.now(timezone.utc).timestamp() * 1000)
-        stop = min(now, int(datetime.fromisoformat(end).replace(tzinfo=timezone.utc).timestamp() * 1000)) if end else now
-    except ValueError:
-        raise UsageError("dates are written YYYY-MM-DD") from None
-    if t >= stop:
-        raise UsageError("--start must be before --end, and in the past")
-    rows, requests = [], 0
-    while t < stop:
-        requests += 1
-        if requests % 25 == 0:
-            print(f"{symbol} {interval}: {len(rows)} candles so far…", file=sys.stderr, flush=True)
-        batch = _get(BINANCE.format(s=check_symbol(symbol).upper(), i=interval, t=t))
-        rows += [k for k in batch if k[6] < stop]  # completed candles only
-        if len(rows) > MAX_BARS:
-            raise UsageError(f"more than {MAX_BARS} candles: choose a later --start or an --end")
-        if len(batch) < 1000:
-            break
-        t = batch[-1][0] + 1
-    if not rows:
-        raise UsageError(f"no candles returned for {symbol}")
-    df = pd.DataFrame([k[:6] for k in rows], columns=["date", *COLUMNS])
-    df["date"] = pd.to_datetime(df["date"], unit="ms")
-    if interval == "1d":
-        df["date"] = df["date"].dt.date
-    name = symbol.upper() + ("" if interval == "1d" else f"-{interval}")
-    ws.data.mkdir(exist_ok=True)
-    path = ws.data / f"{name}.csv"
-    kept = 0
-    if path.is_file():  # never shorten a history that is already there: merge, the new download wins on shared dates
-        try:
-            old = pd.read_csv(path, parse_dates=["date"])
-            new = df.assign(date=pd.to_datetime(df["date"]))
-            step = pd.Timedelta(interval.replace("m", "min").replace("d", "D"))
-            if len(old) and (new.date.min() > old.date.max() + step or new.date.max() < old.date.min() - step):
-                raise UsageError(f"{path.name} holds {old.date.min()} to {old.date.max()} and the new candles {new.date.min()} to "
-                                 f"{new.date.max()}: joining them would leave a hole. Choose --start and --end so that they overlap, "
-                                 "or move the old file")
-            merged = pd.concat([old[["date", *COLUMNS]], new]).drop_duplicates("date", keep="last").sort_values("date")
-        except (ValueError, KeyError, TypeError) as e:
-            raise UsageError(f"{path.name} already exists and cannot be merged ({e}): move it first") from None
-        kept = len(merged) - len(new)
-        if interval == "1d":
-            merged["date"] = merged["date"].dt.date
-        df = merged
-    df.to_csv(path, index=False)
-    return {"symbol": name, "rows": len(df), "first": str(df.date.iloc[0]), "last": str(df.date.iloc[-1]), "kept_from_before": kept}
 
 
 def download_options(ws, currency="BTC"):

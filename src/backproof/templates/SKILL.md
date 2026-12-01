@@ -15,7 +15,7 @@ Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says whic
 | Set up | `backproof init DIR` (synthetic demo data: `DEMO_A`, `DEMO_B`, `DEMO_C`; download real data before drawing any conclusion) |
 | Discover | `backproof list-strategies`, `backproof list-data`, `backproof COMMAND --help` |
 | Write a strategy | `backproof new-strategy MyIdea`, then edit `strategies/myidea.py` |
-| Data | `backproof download-data BTCUSDT ETHUSDT --start 2019-01-01`, or drop a CSV (date,open,high,low,close,volume) in `data/` |
+| Data | `backproof download-data --exchange kraken --pairs BTC/USD --timeframes 1h --days 90` (`list-exchanges`, `list-pairs`), or drop a CSV (date,open,high,low,close,volume) in `data/`; `BTCUSDT` still means Binance spot |
 | Backtest, compare | `backproof backtest -s MyIdea --param lookback=30`, `backproof compare -s A B` |
 | **Check a result** | `backproof validate -s MyIdea` |
 | How fragile it is | `backproof stress -s MyIdea` (nearby settings, order of trades, regimes; no verdict) |
@@ -44,6 +44,12 @@ Reports are written to `DIR/results/` (JSON, Markdown, PNG).
 - `download-data` merges with an existing file; it never shortens it.
 - A run with non-default dates, parameters or costs writes its own report file (a short code is appended).
 - Raise `ValueError` in `setup()` for parameter values that make no sense, so that searches skip them.
+
+## Keys
+
+- Keys are in the user's `.env` file. **Never read, print, copy or write it**, and never put a key in `backproof.json` (it is refused).
+- Public candles need no key; do not ask for one. Never run anything that spends money or places an order, and do not look for
+  such a command.
 
 ## Rules when working for a user
 

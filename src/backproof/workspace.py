@@ -6,6 +6,9 @@ import shutil
 from importlib import resources
 from pathlib import Path
 
+from backproof import env, ids
+from backproof.errors import UsageError  # noqa: F401  (re-exported: everything imports it from here)
+
 CONFIG = "backproof.json"
 DEFAULTS = {
     "symbol": "DEMO_A",
@@ -13,14 +16,12 @@ DEFAULTS = {
     "fee": 0.001,
     "slippage": 0.0005,
     "periods_per_year": "auto",
+    "exchange": {"name": "binance", "pair_whitelist": [], "pair_blacklist": []},
+    "timeframes": ["1d"],
     "seed": 0,
     "validate": {"split": 0.7, "random_runs": 300, "perturbations": 200, "noise": 0.25, "cut_points": 8,
                  "max_p_value": 0.05, "blocks": 12, "max_overfit_probability": 0.5, "max_unseen_loss": 0.2, "min_positive_perturbations": 0.8, "min_deflated_sharpe": 0.95},
 }
-
-
-class UsageError(Exception):
-    """Something the user can fix: shown without a traceback, exit code 2."""
 
 
 def _number(low, high, text, low_ok=True, high_ok=True, whole=False):
@@ -32,7 +33,21 @@ def _number(low, high, text, low_ok=True, high_ok=True, whole=False):
 
 
 _SHARE = _number(0, 1, "a number from 0 to 1")
+LATER = "Freqtrade setting that backproof does not run yet; it is refused so that it is not silently ignored."
+FREQTRADE = {k: LATER for k in ("stake_amount", "max_open_trades", "stoploss", "minimal_roi", "trailing_stop", "dry_run", "db_url", "telegram",
+                                "api_server", "trading_mode", "margin_mode", "stake_currency", "unfilledtimeout", "entry_pricing", "exit_pricing",
+                                "pairlists", "protections", "freqai", "dry_run_wallet", "strategy", "timeframe")}
+
+
+def _pairs(v):
+    return isinstance(v, list) and len(v) <= 2000 and all(isinstance(p, str) and 0 < len(p) < 80 for p in v)
+
+
 RULES = {
+    "exchange.name": (lambda v: isinstance(v, str) and bool(ids.EXCHANGE.fullmatch(v)), "an exchange name such as binance or kraken"),
+    "exchange.pair_whitelist": (_pairs, "a list of pairs such as BTC/USDT, or patterns such as .*/USDT"),
+    "exchange.pair_blacklist": (_pairs, "a list of pairs or patterns"),
+    "timeframes": (lambda v: isinstance(v, list) and bool(v) and all(t in ids.SECONDS for t in v), f"a list of bar lengths among {', '.join(ids.SECONDS)}"),
     "symbol": (lambda v: isinstance(v, str) and bool(v), "the name of a data file"),
     "cash": _number(0, 1e15, "a positive amount", low_ok=False),
     "fee": _number(0, 0.1, "a fraction per trade from 0 to 0.1 (0.001 means 0.1%)"),
@@ -64,11 +79,21 @@ class Workspace:
             raise UsageError(f"{path} is not valid JSON: {e}") from None
         if not isinstance(given, dict) or not isinstance(given.get("validate", {}), dict):
             raise UsageError(f"{CONFIG} holds an object, and so does its \"validate\" setting")
+        if secrets := env.find_secret_fields(given, CONFIG):
+            raise UsageError(f"{', '.join(secrets)}: keys and secrets do not belong in {CONFIG}. Put them in the .env file next to it "
+                             "(NAME=value lines) or in environment variables")
+        later = {k: v for k, v in given.items() if k in FREQTRADE}
+        if later:
+            raise UsageError(f"{', '.join(sorted(later))}: not supported yet. {FREQTRADE[next(iter(later))]}")
+        if not isinstance(given.get("exchange", {}), dict):
+            raise UsageError(f'{CONFIG}: "exchange" is an object such as {{"name": "binance", "pair_whitelist": ["BTC/USDT"]}}')
         unknown = set(given) - set(DEFAULTS)
+        unknown |= {f"exchange.{k}" for k in set(given.get("exchange", {})) - set(DEFAULTS["exchange"])}
         unknown |= {f"validate.{k}" for k in set(given.get("validate", {})) - set(DEFAULTS["validate"])}
         if unknown:
             raise UsageError(f"unknown settings in {CONFIG}: {', '.join(sorted(unknown))}")
-        self.config = {**DEFAULTS, **given, "validate": {**DEFAULTS["validate"], **given.get("validate", {})}}
+        self.config = {**DEFAULTS, **given, "validate": {**DEFAULTS["validate"], **given.get("validate", {})},
+                       "exchange": {**DEFAULTS["exchange"], **given.get("exchange", {})}}
         periods = self.config["periods_per_year"]
         if periods != "auto" and not (isinstance(periods, (int, float)) and not isinstance(periods, bool) and periods > 0):
             raise UsageError(f'{CONFIG}: periods_per_year is "auto" or a positive number of trading days per year')
@@ -84,6 +109,12 @@ class Workspace:
     def result_path(self, name, suffix):
         self.results.mkdir(exist_ok=True)
         return self.results / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', name)}.{suffix}"
+
+
+ENV_EXAMPLE = """# Copy this file to .env and fill in what you use. The .env file is ignored by git; never share it.
+# Public candles from exchanges need no key. These are for sources that sell access to their data:
+# COINGECKO_API_KEY=
+"""
 
 
 def packaged(folder):
@@ -107,6 +138,10 @@ def create(root):
     for name, table in missing.items():
         table.to_csv(root / "data" / name, index=False)
         created.append(f"data/{name}")
+    for name, text in ((".gitignore", ".env\n.part-*\n"), (".env.example", ENV_EXAMPLE)):
+        if not (root / name).exists():
+            (root / name).write_text(text, "utf-8")
+            created.append(name)
     if not (root / CONFIG).exists():
         (root / CONFIG).write_text(json.dumps(DEFAULTS, indent=2) + "\n", "utf-8")
         created.append(CONFIG)

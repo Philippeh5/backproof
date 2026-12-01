@@ -1,5 +1,4 @@
 import json
-from datetime import datetime, timezone
 
 import pandas as pd
 import pytest
@@ -9,23 +8,7 @@ from backproof.quant import options
 from backproof.workspace import UsageError
 
 
-def candle(day):
-    t = int(datetime(2024, 1, day, tzinfo=timezone.utc).timestamp() * 1000)
-    return [t, "10", "12", "9", "11", "100", t + 86_399_999]
-
-
-def test_download_keeps_completed_candles_only(ws, monkeypatch):
-    still_open = [4_000_000_000_000, "1", "1", "1", "1", "1", 4_000_086_399_999]
-    monkeypatch.setattr(data, "_get", lambda url: [candle(1), candle(2), still_open])
-    out = data.download(ws, "testusdt", "2024-01-01")
-    assert out["rows"] == 2 and out["kept_from_before"] == 0 and data.load(ws, "TESTUSDT").close.tolist() == [11.0, 11.0]
-    (ws.data / "TESTUSDT.csv").unlink()
-
-
-def test_download_errors_are_explained(ws, monkeypatch):
-    monkeypatch.setattr(data, "_get", lambda url: [])
-    with pytest.raises(UsageError, match="no candles"):
-        data.download(ws, "NOPE")
+def test_option_download_errors_are_explained(ws):
     with pytest.raises(UsageError, match="BTC or ETH"):
         data.download_options(ws, "DOGE")
 
