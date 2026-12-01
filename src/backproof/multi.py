@@ -105,7 +105,7 @@ class Replay(MultiStrategy):
 
 def validate(cls, frames, config, params=None):
     """The same battery as for one market, applied to a strategy on several."""
-    from backproof.validate import (build, check, clean_returns, combinations, costs, judge_deflated, judge_overfitting, periods_of,
+    from backproof.validate import (build, check, clean_returns, combinations, costs, judge_deflated, judge_overfitting, judge_timing, periods_of,
                                     split_point)
     params = {**cls.params, **(params or {})}
     first = frames[next(iter(frames))]
@@ -148,11 +148,11 @@ def validate(cls, frames, config, params=None):
         else:
             real = engine.metrics(result.equity, periods)["sharpe"]
             margin, runs = max(n // 20, 1), settings["random_runs"]
-            others = np.array([engine.metrics(run(frames, Replay(pd.DataFrame(np.roll(table.to_numpy(), shift, axis=0), table.index, table.columns)),
-                                                  **costs(config)).equity, periods)["sharpe"] for shift in rng.integers(margin, n - margin, runs)])
-            p = float((1 + (others >= real).sum()) / (1 + runs))
-            checks.append(check("random_timing", "pass" if p <= settings["max_p_value"] else "fail",
-                                f"{p:.1%} of random timings do as well (Sharpe {real:.2f}, random median {np.median(others):.2f})", p_value=p))
+            held, shifts = table.to_numpy(), rng.integers(margin, n - margin, runs)
+            others = np.array([engine.metrics(run(frames, Replay(pd.DataFrame(np.roll(held, shift, axis=0), table.index, table.columns)),
+                                                  **costs(config)).equity, periods)["sharpe"] for shift in shifts])
+            copies = np.array([np.array_equal(np.roll(held, shift, axis=0), held) for shift in shifts])
+            checks.append(judge_timing(real, others, copies, config))
         noise, count = settings["noise"], settings["perturbations"]
         values = np.array([engine.metrics(run({s: stats.perturb(f, noise, rng) for s, f in frames.items()}, cls(**params), **costs(config)).equity,
                                           periods)["sharpe"] for _ in range(count)])  # independent noise on each market

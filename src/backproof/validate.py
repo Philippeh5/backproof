@@ -136,13 +136,29 @@ def random_control(cls, params, prices, config, rng, detail=None):
         return check("random_timing", "fail", "the position never changes: there is no timing to tell apart from luck")
     real = engine.metrics(result.equity, periods)["sharpe"]
     margin = max(len(targets) // 20, 1)
+    shifts = rng.integers(margin, len(targets) - margin, runs)
     others = np.array([engine.metrics(engine.run(prices, Replay(np.roll(targets, shift), like=cls(**params)), detail=detail, **costs(config)).equity,
-                                      periods)["sharpe"] for shift in rng.integers(margin, len(targets) - margin, runs)])
+                                      periods)["sharpe"] for shift in shifts])
+    copies = np.array([np.array_equal(np.roll(targets, shift), targets) for shift in shifts])
+    return judge_timing(real, others, copies, config)
+
+
+def judge_timing(real, others, copies, config):
+    """`copies` marks the shifts that gave back exactly the same positions, as happens with rules that repeat (every week...).
+
+    They count in the p-value: leaving them out would let a repeating rule without skill pass far too often. But when they
+    alone keep it above the limit, the check cannot separate skill from luck, which is not a failure of the strategy.
+    """
+    runs, limit = len(others), config["validate"]["max_p_value"]
     p = float((1 + (others >= real).sum()) / (1 + runs))
-    ok = p <= config["validate"]["max_p_value"]
-    return check("random_timing", "pass" if ok else "fail",
-                 f"{p:.1%} of random timings do as well (Sharpe {real:.2f}, random median {np.median(others):.2f})",
-                 p_value=p, sharpe=real, random_median=float(np.median(others)))
+    status = "pass" if p <= limit else "fail"
+    text = f"{p:.1%} of random timings do as well (Sharpe {real:.2f}, random median {np.median(others):.2f})"
+    floor = float((1 + copies.sum()) / (1 + runs))
+    if floor > limit and not ((others >= real) & ~copies).any():
+        status = "warn"
+        text = (f"cannot tell skill from luck: the positions repeat, {copies.mean():.0%} of the shifts are exact copies, so the p-value "
+                f"cannot go below {floor:.0%}; no other shift did as well (Sharpe {real:.2f})")
+    return check("random_timing", status, text, p_value=p, sharpe=real, random_median=float(np.median(others)), exact_copies=int(copies.sum()))
 
 
 def perturbation(cls, params, prices, config, rng):

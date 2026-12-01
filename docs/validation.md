@@ -2,6 +2,14 @@
 
 Thresholds are in `backproof.json` under `validate`. Every random step uses the configured `seed`, so a report can be reproduced.
 
+## What a verdict means
+
+The battery is built to be hard to pass, and it also rejects real effects. On synthetic data of 1,500 daily bars, an independent
+simulation accepted strategies without skill in 0.7% of 601 cases, but in 2.7% of those whose backtest showed a Sharpe ratio
+above 0.5 (149 cases) and 7.3% above 1 (55 cases): the luckier a result looks, the more often it gets through. Modest planted
+edges were rejected in roughly a third to a half of cases, mostly by `costs` and `deflated_sharpe`. **Rejected does not mean
+there is no edge.** These rates describe that simulation only.
+
 ## causality
 The strategy is run on the full data, then on data cut at several dates, then on data altered after those dates. Decisions before
 the date must be identical. This catches `shift(-1)`, statistics computed over the whole sample, and unseeded randomness.
@@ -22,9 +30,18 @@ The strategy's own positions are shifted in time by random offsets and replayed.
 same; only the timing is destroyed. The p-value is the share of shifted versions with at least the same Sharpe ratio. A position
 that never changes has no timing to test and fails. The shifts are not independent draws, so treat the p-value as approximate.
 
+A rule that repeats exactly (the same weekday, every 20 bars) has only as many distinct timings as its period: some shifts give
+back the very same positions, and the p-value cannot go below their share. When that share alone is above the limit and no other
+shift does as well, the check **warns** that it cannot separate skill from luck; it fails if another timing does as well. For
+such rules the verdict rests on the other checks, and a lucky one is not rejected here. When the data length is not a multiple
+of the period, no shift is an exact copy and the p-value is only approximate. In a test of weekly rules without skill on
+random walks, all 25 cases that only warned here were rejected by the other checks, at the default costs; that says nothing about
+other costs or markets.
+
 ## perturbed_prices
-Noise, a fraction of daily volatility, is added to each day's return, and the strategy is re-run. Passing mostly shows that the
-result does not hang on exact prices.
+Noise, a fraction of daily volatility, is added to each day's return, and the strategy is re-run. The noise is a change of level
+from one bar to the next, so it appears in the gap between bars; the shape inside each bar is kept. Passing mostly shows that the
+result does not hang on exact prices: a lucky result with a clearly positive Sharpe ratio usually passes too.
 
 ## out_of_sample
 Metrics from the split date onwards, next to buy and hold. **It is only unseen data if you did not look at it while designing the
@@ -38,13 +55,15 @@ the other half. The probability is the share of splits where it lands in the low
 That figure alone is also high when all variants perform alike, because their ranking is then close to random. The check
 therefore **fails only when the probability reaches 50% and the chosen variant loses money on the unused half in 20% of splits or
 more** (`max_overfit_probability`, `max_unseen_loss`). It warns when either is true alone, or from 25%. It judges the act of
-choosing among these variants, not one set of parameters. Choosing among variants with no skill often only earns a warning:
-**a fail is a strong signal, anything else is weak evidence.**
+choosing among these variants, not one set of parameters. In simulations on synthetic random walks, grids with no skill failed
+about half of the time (45% to 55%): **not failing is weak evidence.** A variant that never trades does not count as losing.
 
 ## deflated_sharpe
 Bailey and Lopez de Prado (2014). With a declared `grid`, every combination is run before the split; the probability asks whether
 the validated parameters beat the Sharpe ratio that the best of that many unskilled variants would show. Combinations are
-correlated, and variants you tried by hand are not counted. A long-only rule in a rising market can score high without timing
+correlated, and variants you tried by hand are not counted, nor is a validated set of parameters outside the grid. The hurdle
+grows with how different the variants are from each other: adding variants that are bad or never trade raises it, and identical
+variants bring it to zero. A long-only rule in a rising market can score high without timing
 skill: read it together with `random_timing` and buy and hold.
 
 ## Several markets

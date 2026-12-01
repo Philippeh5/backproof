@@ -20,6 +20,9 @@ def forward(x, start, trans, mean, std):
     return alpha, scale, dens
 
 
+FLOOR = 1e-3  # a state's volatility is at least this share of the whole sample's: identical returns must not give zero
+
+
 def fit_hmm(x, iterations=200, tol=1e-8):
     """Baum-Welch (EM). State 0 is the calm one (lowest volatility)."""
     start, trans = np.array([0.5, 0.5]), np.array([[0.95, 0.05], [0.05, 0.95]])
@@ -36,7 +39,7 @@ def fit_hmm(x, iterations=200, tol=1e-8):
         start, trans = gamma[0], xi / xi.sum(axis=1, keepdims=True)
         weight = gamma.sum(axis=0)
         mean = gamma.T @ x / weight
-        std = np.sqrt((gamma * (x[:, None] - mean) ** 2).sum(axis=0) / weight)
+        std = np.maximum(np.sqrt((gamma * (x[:, None] - mean) ** 2).sum(axis=0) / weight), FLOOR * x.std())
         loglik = np.log(scale).sum()
         if loglik - previous < tol:
             break
@@ -47,4 +50,10 @@ def fit_hmm(x, iterations=200, tol=1e-8):
 
 def mean_stay(trans):
     """Expected number of consecutive days in each state: 1 / (1 - probability of staying)."""
-    return 1 / (1 - np.diag(trans))
+    return 1 / np.maximum(1 - np.diag(trans), 1e-12)
+
+
+def collapsed(x, start, trans, mean, std):
+    """True when a state describes almost no bar of `x` or only identical returns: it is then not a market regime."""
+    share = forward(x, start, trans, mean, std)[0].mean(axis=0)
+    return bool((share < 0.01).any() or (std <= 2 * FLOOR * x.std()).any())

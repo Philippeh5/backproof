@@ -42,4 +42,4 @@ def pbo(returns, blocks=12):
     ranks, chosen_in, chosen_out = map(np.array, (ranks, chosen_in, chosen_out))
     return {"pbo": float((ranks <= 0.5).mean()), "splits": len(ranks), "median_relative_rank": float(np.median(ranks)),
             "chosen_sharpe_seen": float(chosen_in.mean()), "chosen_sharpe_unseen": float(chosen_out.mean()),
-            "share_unseen_loss": float((chosen_out <= 0).mean())}
+            "share_unseen_loss": float((chosen_out < 0).mean())}  # a variant that never moves loses nothing

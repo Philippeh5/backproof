@@ -94,6 +94,15 @@ backproof backtest -s DipBuyer --symbol BTCUSDT-1h --detail BTCUSDT-1m
 backproof validate -s DipBuyer --symbol BTCUSDT-1h --detail BTCUSDT-1m
 ```
 
+Models and checks cannot see information about the future that is already inside your price file (for example a `volume` column
+computed from later prices).
+
+In simulations on random walks the `ml` p-values came out high on average: they err on the side of "no skill shown".
+
+`pairs` and `portfolio` trade at the close that produced the signal, unlike the strategy engine, which fills at the next open.
+`portfolio` shrinks the covariance matrix by 5% towards its diagonal. `surface` keeps strikes between 0.6 and 1.6 times the
+forward.
+
 Finer data must reproduce the high and low of the bars it replays (within 0.2% on 90% of them): use the same source for both.
 
 ### Windows and dates

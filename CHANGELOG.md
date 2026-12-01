@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.1
+Errors found by an independent recomputation of the figures. **Some figures and statuses change.**
+- `var`: the next-bar forecast ignored the latest return; `next_day` values change (breaches and p-values do not).
+- `regimes`: a collapsed fit (identical returns, an extreme bar) printed absurd figures; it is now reported as such.
+- `random_timing`: for rules that repeat exactly, a result that no shift could pass is a warning, not a failure (p unchanged).
+- `overfit`: a variant that never trades no longer counts as losing, so the share of losing splits can be lower.
+- Documentation: what a rejection means, limits of several checks, fills of `pairs` and `portfolio`.
+
 ## 0.8.0
 Fixes found by a second first-time user. **Some input accepted before is now refused.**
 - Markets with different bar lengths, or few common timestamps, are no longer joined (it let a close from later in the day

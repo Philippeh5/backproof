@@ -345,14 +345,15 @@ def value_at_risk(a, ws):
     if len(daily) < a.window + 100:
         raise UsageError(f"need at least {a.window + 101} bars")
     rows = []
+    ahead = pd.concat([daily, pd.Series([np.nan], index=[daily.index[-1] + daily.index.to_series().diff().median()])])  # one bar to forecast
     for level in (0.95, 0.99):
-        for name, forecast in risk.var_forecasts(daily, level, window=a.window).items():
-            r, f = daily.iloc[a.window:], forecast.iloc[a.window:]
+        for name, forecast in risk.var_forecasts(ahead, level, window=a.window).items():
+            r, f = daily.iloc[a.window:], forecast.iloc[a.window:len(daily)]
             hits = int((r < f).sum())
             rows.append({"level": level, "method": name.replace("365 days", f"{a.window} bars"), "next_day": float(forecast.iloc[-1]), "expected": (1 - level) * len(r),
                          "breaches": hits, "kupiec_p": risk.kupiec(hits, len(r), level)})
     text = (f"**{symbol}**: one-bar Value at Risk, tested on {len(daily) - a.window} bars. A method is doubtful when the p-value is below 0.05.\n\n"
-            + report.table(["Level", "Method", "Last forecast", "Expected breaches", "Observed", "Kupiec p-value"],
+            + report.table(["Level", "Method", "Next bar", "Expected breaches", "Observed", "Kupiec p-value"],
                            [(f"{r['level']:.0%}", r["method"], f"{r['next_day']:.2%}", f"{r['expected']:.0f}", r["breaches"], f"{r['kupiec_p']:.3f}") for r in rows]))
     out = {"symbol": symbol, "results": rows}
     out["report"] = report.save(ws, f"var_{symbol}", out, text)
@@ -370,12 +371,16 @@ def run_regimes(a, ws):
     states = [{"regime": n, "mean_per_year": float(mean[i] * periods), "volatility_per_year": float(std[i] * np.sqrt(periods)),
                "stay_probability": float(trans[i, i]), "mean_stay_bars": float(stay[i])} for i, n in enumerate(("calm", "turbulent"))]
     key = f"regimes_{symbol}"
-    out = {"symbol": symbol, "fitted_before": str(cut.date()), "states": states, "turbulent_probability_now": float(1 - calm.iloc[-1]),
+    broken = regimes.collapsed(train.to_numpy(), start, trans, mean, std)
+    out = {"symbol": symbol, "fitted_before": str(cut.date()), "states": states, "collapsed": broken,
+           "turbulent_probability_now": None if broken else float(1 - calm.iloc[-1]),
            "plot": report.lines(ws, key, {"Probability of the turbulent regime": 1 - calm}, f"{symbol}: filtered probabilities")}
-    text = (f"**{symbol}**: two states fitted before {cut:%Y-%m-%d}; probabilities use past data only.\n\n"
+    text = (f"**{symbol}**: two states fitted on the returns before {cut:%Y-%m-%d}. Each probability uses returns up to its date, but the "
+            "states themselves were fitted on that whole first part.\n\n"
             + report.table(["Regime", "Mean per year", "Volatility per year", "Chance of staying", "Mean stay (bars)"],
                            [(s["regime"], f"{s['mean_per_year']:+.0%}", f"{s['volatility_per_year']:.0%}", f"{s['stay_probability']:.3f}", f"{s['mean_stay_bars']:.0f}") for s in states])
-            + f"\n\nTurbulent regime today: {out['turbulent_probability_now']:.0%}")
+            + ("\n\nThe fit collapsed: one state covers only a few bars or identical returns (unchanged closes, an extreme bar). These "
+               "figures do not describe market regimes." if broken else f"\n\nTurbulent regime today: {out['turbulent_probability_now']:.0%}"))
     out["report"] = report.save(ws, key, out, text)
     return out, text, 0
 

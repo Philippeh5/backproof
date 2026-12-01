@@ -49,4 +49,7 @@ Reports are written to `DIR/results/` (JSON, Markdown, PNG).
 - Report the verdict of `validate` with the backtest figure, never the figure alone. "Not rejected" is not "profitable".
 - Do not tune a strategy until `validate` passes and then present it as tested: every retry uses the unseen data. Say how many
   variants were tried.
-- Short positions ignore borrowing and funding costs; fills are at the open of the next bar. Mention it when it matters.
+- Short positions ignore borrowing and funding costs; fills are at the open of the next bar (except `pairs` and `portfolio`, which trade at the close that gave the signal).
+- A `rejected` verdict does not prove there is no edge: the battery also rejects some real effects.
+- `random_timing` warns, instead of judging, when a rule repeats so exactly that shifted copies cannot differ enough.
+- `regimes` returns `collapsed: true` and no current probability when the fit is meaningless. Mention it when it matters.
