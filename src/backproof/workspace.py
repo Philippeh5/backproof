@@ -66,7 +66,7 @@ RULES = {
     "timeframes": (lambda v: isinstance(v, list) and bool(v) and all(t in ids.SECONDS for t in v), f"a list of bar lengths among {', '.join(ids.SECONDS)}"),
     "symbol": (lambda v: isinstance(v, str) and bool(v), "the name of a data file"),
     "cash": _number(0, 1e15, "a positive amount", low_ok=False),
-    "fee": _number(0, 0.1, "a fraction per trade from 0 to 0.1 (0.001 means 0.1%)"),
+    "fee": _number(0, 0.02, "a fraction per trade from 0 to 0.02 (0.001 means 0.1%)"),
     "slippage": _number(0, 0.1, "a fraction per trade from 0 to 0.1 (0.0005 means 0.05%)"),
     "seed": _number(0, 2**32 - 1, "a whole number, 0 or more", whole=True),
     "validate.split": _number(0, 1, "a number between 0 and 1", low_ok=False, high_ok=False),

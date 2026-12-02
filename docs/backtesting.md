@@ -39,6 +39,17 @@ the strategy's bar length. These attributes are **refused** in every other comma
 An exit frees its slot for the **next** bar's entries, including an exit inside the bar (Freqtrade can use that slot at the same bar's
 open: a difference listed in [freqtrade-parity.md](freqtrade-parity.md)).
 
+### Details that decide the figures
+
+- **Slippage** is paid on every fill, stops, targets and gaps included.
+- **The first bar of the period** never gets an entry: a wish decided at its close is filled at the next bar's open (bars before the start only feed the strategies).
+- **Trailing stop.** With `R` the best price of the earlier bars (the highest for a long, the lowest for a short) and `s` the stoploss: the stop is
+  the entry price moved by `s`, or `R` moved by `|s|` if that is closer; once the profit at `R` has reached `trailing_stop_positive_offset`, the
+  distance is `trailing_stop_positive` instead; with `trailing_only_offset_is_reached` the trailing starts only then. The reasons shown are
+  `exit_signal`, `stop_loss`, `trailing_stop_loss` and `roi`.
+- **Holes.** Candles missing inside the stored files are not invented: the strategy sees the bars that exist. The report warns about holes in
+  markets that trade all the time (`download-data` fills them).
+
 ## Money
 
 - The starting balance is the `cash` setting. A trade commits its stake and the entry fee; at exit the stake, the profit and the
@@ -47,7 +58,7 @@ open: a difference listed in [freqtrade-parity.md](freqtrade-parity.md)).
   cannot pay for is skipped and counted. An entry with no free slot is counted too.
 - Fees and slippage are those of the settings, charged on every fill.
 - Trade statistics here are in **money** (profit factor is the money won over the money lost); `backtest` on one market counts
-  percent of the account. A trade still open at the end is valued and reported apart; it is not a closed trade.
+  percent of the account. A trade still open at the end is valued net of its entry fee and reported apart; it is not a closed trade.
 
 ## Where it differs from Freqtrade
 
@@ -70,3 +81,14 @@ separately; the later data against buying and holding the pairs equally; and the
 overfitting over the strategy's grid, each variant run as a multi-pair backtest (at most 100 variants). Finer data is not used, so
 `fill_detail` is not applicable. A backtest alone, without these checks, proves little; a strategy that fails the look-ahead check
 is reported **invalid**, and `hyperopt` refuses it.
+
+## Forward test: `paper`
+
+```bash
+backproof paper -s SmaCross --pairs BTC/USDT ETH/USDT --timeframe 1h --stake-amount 100 --since 20261201
+```
+
+Each cycle downloads the new candles (unless `--no-download`), replays the strategy over everything stored since the start date exactly as
+`backtest --pairs` does, and prints the trades that are new. No order is sent anywhere. A trade already told is never rewritten **while the stored
+candles are unchanged**: when a re-download revises history, the cycle prints a WARNING naming the trades that are different now. A `STOP` file in
+the directory ends the loop; `--once` and `--max-runs N` bound it. The result is `results/paper_*.json` (`starting_cash` is the balance it began with).

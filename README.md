@@ -119,6 +119,8 @@ backproof kalman ETHUSDT BTCUSDT                       # a hedge ratio that move
 backproof paper -s SmaCross --pairs BTC/USDT ETH/USDT --timeframe 1h --stake-amount 100 --since 20261201
 ```
 
+`kalman` estimates `y = beta x + alpha` on log prices with a Kalman filter: beta and alpha follow random walks (the intercept ten times
+slower than `--process` allows beta), the measurement noise comes from a regression on the first fifth of the data, and each value uses data up to its date.
 `paper` runs a strategy forward on real candles and sends no order anywhere: [docs/live-trading.md](docs/live-trading.md) says how live
 trading will have to behave before it exists.
 

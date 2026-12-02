@@ -24,6 +24,9 @@ def tangency(mu, cov, risk_free=0.0, long_only=True):
     excess = mu - risk_free
     if not long_only:
         w = np.linalg.solve(cov, excess)
+        if w.sum() <= 1e-12:
+            raise ValueError("with shorts allowed there is no maximum Sharpe portfolio whose weights sum to 1 here: no combination of these assets "
+                             "beats the risk-free rate on balance, so the Sharpe ratio keeps rising with ever larger bets")
         return w / w.sum()
     if not (excess > 0).any():
         raise ValueError("no asset returns more than the risk-free rate")

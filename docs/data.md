@@ -38,6 +38,8 @@ the pair and the bar length: `kraken.BTC_USD-1h.csv`. For Binance spot the short
 
 - **Updates continue from the last candle**, so a routine `--days 30` never leaves a hole; an older start is ignored unless you add
   `--prepend`. `--erase` starts the files again.
+- Holes inside a stored file are fetched again at the next download; the gaps that remain are the exchange's own. Markets with nights and weekends (shares) are not
+  reported as having holes.
 - A file is **never made shorter**; where old and new candles overlap, the new ones win.
 - A file is written whole or not at all: an interrupted run leaves every file valid. One pair failing does not stop the others, and
   the error names what was saved. The command can simply be run again.

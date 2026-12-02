@@ -54,6 +54,11 @@ class Strategy:
                 raise ValueError('minimal_roi is {"minutes": profit}, for example {"0": 0.10, "60": 0.05}, with profits of 0 or more')
             if self.take_profit:
                 raise ValueError("set minimal_roi or take_profit, not both")
+            ordered = [v for _, v in sorted((int(k), v) for k, v in roi.items())]
+            if any(b > a + 1e-12 for a, b in zip(ordered, ordered[1:])):
+                raise ValueError("minimal_roi asks for less profit as time passes: the values may not rise with the minutes")
+        if not isinstance(self.trailing_stop, bool) or not isinstance(self.trailing_only_offset_is_reached, bool):
+            raise ValueError("trailing_stop and trailing_only_offset_is_reached are true or false")
         if self.trailing_stop and sl is None:
             raise ValueError("trailing_stop needs a stoploss: it is the distance the stop trails at")
         for name in ("trailing_stop_positive", "trailing_stop_positive_offset"):

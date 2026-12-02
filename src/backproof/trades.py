@@ -150,7 +150,7 @@ def run(frames, make, rules, start=None):
     begin = series.index[0] - (gap if pd.notna(gap) else pd.Timedelta(days=1))
     series = pd.concat([pd.Series([float(rules.cash)], index=[begin]), series])
     unclosed = [{"pair": p, "side": t["side"], "entered": t["date"], "entry": t["entry"], "stake": t["stake"],
-                 "unrealised": t["side"] * t["units"] * (last[p] - t["entry"])} for p, t in held.items()]
+                 "unrealised": t["side"] * t["units"] * (last[p] - t["entry"]) - t["fee"]} for p, t in held.items()]
     return Result(trades, unclosed, series, skipped, begin, {p: w for p, w in wanted.items() if w})
 
 
@@ -215,3 +215,13 @@ def causality(make, frame, config, rng):
             if different.any():
                 return check("causality", "fail", f"LOOK-AHEAD: the decision of {frame.index[int(np.argmax(different))]:%Y-%m-%d} changes when later data is {how}")
     return check("causality", "pass", f"decisions never depended on later data ({len(cuts)} cut points)")
+
+
+def causality_all(make, frames, config):
+    """The look-ahead check on the decisions of every pair; the first pair that fails is named."""
+    from backproof.validate import check
+    for pair, frame in frames.items():
+        found = causality(make, frame, config, np.random.default_rng(config["seed"]))
+        if found["status"] == "fail":
+            return check("causality", "fail", f"{pair}: {found['summary']}")
+    return check("causality", "pass", f"decisions of {len(frames)} pair(s) never depended on later data")

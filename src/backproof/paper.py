@@ -18,7 +18,7 @@ def key(t):
     return [t["pair"], t["side"], str(t["entered"])]
 
 
-def cycle(frames, make, rules, since, known=()):
+def cycle(frames, make, rules, since, known=(), before=()):
     """Replay up to the last candle of `frames`. `known`: the keys of trades already reported. Returns a dict about the situation now."""
     if rules.stake == "unlimited":
         raise UsageError("paper trading needs a stake amount: --stake-amount 100 (an unlimited stake would depend on the balance at every entry)")
@@ -26,10 +26,12 @@ def cycle(frames, make, rules, since, known=()):
     shown = [{**t._asdict(), "entered": str(t.entered), "left": str(t.left)} for t in result.trades]
     fresh = [t for t in shown if key(t) not in [list(k) for k in known]]
     last = max(f.index[-1] for f in frames.values())
+    kept = {json.dumps([key(t), round(t["profit"], 9), t["left"]]) for t in shown}
+    revised = [t for t in before if json.dumps([key(t), round(t["profit"], 9), t["left"]]) not in kept]  # told before, different (or gone) now
     before = {p: int((f.index < since).sum()) if since is not None else len(f) for p, f in frames.items()}
     return {"as_of": str(last), "closed": shown, "new_closed": fresh, "open": [{**o, "entered": str(o["entered"])} for o in result.open],
             "wanted_at_next_open": result.wanted or {}, "bars_before_since": before,
-            "equity": float(result.equity.iloc[-1]), "cash": float(rules.cash), "skipped": result.skipped, "result": result}
+            "equity": float(result.equity.iloc[-1]), "starting_cash": float(rules.cash), "revised": revised, "skipped": result.skipped, "result": result}
 
 
 def save(path, state):

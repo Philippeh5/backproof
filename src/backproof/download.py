@@ -42,8 +42,12 @@ def window(days=None, timerange=None, start=None, end=None, timeframe="1d", at=N
             raise UsageError("--timerange is written YYYYMMDD-YYYYMMDD, YYYYMMDD- or -YYYYMMDD")
         first = data.check_date(f"{found[1][:4]}-{found[1][4:6]}-{found[1][6:]}", "--timerange") if found[1] else None
         last = data.check_date(f"{found[2][:4]}-{found[2][4:6]}-{found[2][6:]}", "--timerange") if found[2] else None
+        if first is not None and last is not None and first >= last:
+            raise UsageError("--timerange ends before it starts")
         return first, last
     first, last = data.check_date(start, "--start"), data.check_date(end, "--end")
+    if first is not None and last is not None and first >= last:
+        raise UsageError("the period ends before it starts")
     if first is None and last is None:  # nothing given: long history for slow bars, a month for fast ones
         first = pd.Timestamp("2019-01-01") if ids.step(timeframe) >= pd.Timedelta(hours=4) else at.floor("D") - pd.Timedelta(days=30)
     return first, last
@@ -93,15 +97,39 @@ def periods(have, timeframe, first, last, prepend, erase, at):
         if first is not None and first > high + width:
             notes.append(f"continued from the last stored candle ({high:%Y-%m-%d}), not from {first:%Y-%m-%d}: no hole is left")
         out.append((high, stop))
+    inside = holes(have, width)
+    if inside:
+        out += inside
+        notes.append(f"{len(inside)} hole(s) inside the stored file are fetched again")
     return out, notes
 
 
 def gaps(frame, timeframe):
-    """(number, largest in bars) of the places where candles are missing."""
+    """(number, largest in bars) of the places where candles are missing in a market that trades around the clock. When fewer than
+    9 bars in 10 are followed by the next one (shares, with their nights and weekends) the gaps are in the nature of the market:
+    nothing is said."""
     width = ids.step(timeframe)
-    missing = (frame["date"].diff().dropna() / width).round().astype(int) - 1
+    dates = frame["date"] if "date" in frame else frame.index.to_series()
+    steps = (dates.diff().dropna() / width).round().astype(int)
+    if len(steps) >= 20 and (steps == 1).mean() < 0.9:  # shares: a night or a weekend after most sessions
+        return 0, 0
+    missing = steps - 1
     missing = missing[missing > 0]
     return (int(len(missing)), int(missing.max())) if len(missing) else (0, 0)
+
+
+def holes(have, width):
+    """Periods to fetch again: the places inside a stored file where candles are missing (only for a market that trades all the time)."""
+    if have is None or len(have) < 3 or not gaps(have, "1d" if width == pd.Timedelta(days=1) else _name(width))[0]:
+        return []
+    dates = have["date"].reset_index(drop=True)
+    wide = dates.diff() > width * 1.5
+    return [(dates.iloc[i - 1], dates.iloc[i] + width) for i in wide[wide].index[:100]]
+
+
+def _name(width):
+    seconds = int(width.total_seconds())
+    return next(k for k, v in ids.SECONDS.items() if v == seconds)
 
 
 def one(ws, provider, exchange, pair, timeframe, first=None, last=None, prepend=False, erase=False, at=None, new_days=None):
@@ -131,13 +159,13 @@ def one(ws, provider, exchange, pair, timeframe, first=None, last=None, prepend=
         data.validate_prices(merged.set_index("date"), path.name)
     else:
         merged = have
-    holes, largest = gaps(merged, timeframe)
-    if holes:
-        notes.append(f"{holes} gap(s) in the exchange's candles, the largest {largest} bar(s) long")
+    missing, largest = gaps(merged, timeframe)
+    if missing:
+        notes.append(f"{missing} gap(s) in the exchange's candles, the largest {largest} bar(s) long")
     if fresh:
         write(path, merged, timeframe)
     return {"file": path.stem, "pair": pair, "timeframe": timeframe, "rows": int(len(merged)), "added": int(added),
-            "first": str(merged["date"].iloc[0]), "last": str(merged["date"].iloc[-1]), "gaps": holes, "notes": notes}
+            "first": str(merged["date"].iloc[0]), "last": str(merged["date"].iloc[-1]), "gaps": missing, "notes": notes}
 
 
 def expand(provider, patterns, futures=False, include_inactive=False, blacklist=(), limit=MAX_PAIRS):

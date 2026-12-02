@@ -107,7 +107,8 @@ def detail_of(ws, a, prices):
 
 def key_for(ws, a, base):
     """Report name. A run with other settings gets its own file instead of replacing the standard one."""
-    changed = {k: getattr(a, k, None) for k in ("param", "start", "end", "detail", "blocks", "metric", "train", "test", *PAIRS_OPTIONS)}
+    changed = {k: getattr(a, k, None) for k in ("param", "start", "end", "detail", "blocks", "metric", "train", "test", *PAIRS_OPTIONS, "epochs", "hyperopt_loss", "min_trades",
+                                                                           "random_state", "early_stop", "holdout", "spaces")}
     changed = {k: v for k, v in changed.items() if v not in (None, DEFAULT_OPTIONS.get(k))}
     changed.update({k: ws.config[k] for k in ("fee", "slippage", "cash", "seed") if ws.config[k] != DEFAULTS[k]})
     if not changed:
@@ -327,11 +328,21 @@ def load_pairs(a, ws, cls, params):
     return exchange, pairs, timeframe, frames, first, last, probe, rules
 
 
+def hole_notes(frames, timeframe):
+    """Where a market that trades all the time has missing candles in the stored data: the figures skip over them."""
+    notes = []
+    for pair, frame in frames.items():
+        count, largest = download.gaps(frame, timeframe)
+        if count:
+            notes.append(f"{pair}: {count} hole(s) in the stored candles, the largest {largest} bar(s) long (`backproof download-data` fills them)")
+    return notes
+
+
 def pairs_backtest(a, ws, cls, params):
     cls = hyperopt.with_exits(cls, overrides(getattr(a, "set", None)))
     exchange, pairs, timeframe, frames, first, last, probe, rules = load_pairs(a, ws, cls, params)
     result = trades.run(frames, lambda p: instance(cls, params), rules, first)
-    judged = trades.causality(lambda: instance(cls, params), frames[pairs[0]], ws.config, np.random.default_rng(ws.config["seed"]))
+    judged = trades.causality_all(lambda: instance(cls, params), frames, ws.config)
     periods = validate.periods_of(frames[pairs[0]], ws.config)
     metrics = engine.metrics(result.equity, periods)
     closed = trades.trade_stats(result.trades)
@@ -375,7 +386,8 @@ def pairs_backtest(a, ws, cls, params):
             + ("\n\n" + report.table(["Left by", "Trades", "Won", "Profit"], [(r["reason"], r["trades"], f"{r['win_rate']:.0%}", f"{r['profit']:+,.2f}") for r in reasons]) if reasons else "")
             + "".join(f"\n\nBy {how}:\n\n" + report.table(["Period", "Trades", "Profit"], [(r["period"], r["trades"], f"{r['profit']:+,.2f}") for r in rows])
                       for how, rows in splits.items())
-            + f"\n\nLook-ahead check on {pairs[0]}: {judged['summary']}"
+            + f"\n\nLook-ahead check: {judged['summary']}"
+            + "".join(f"\n\nWarning, {n}" for n in hole_notes(frames, timeframe))
             + "\n\nEach pair's strategy saw only its own bars. Costs, luck and overfitting are checked by `backproof validate` with the same options: a good result without it proves little."
             + (" Shorts were used: funding and borrowing costs are not counted." if shorts else "")
             + (f"\n\nTrades written to {exported}" if exported else ""))
@@ -401,7 +413,7 @@ def run_hyperopt(a, ws):
     cls = hyperopt.with_exits(cls, by_hand)
     hyperopt.loss_of(a.hyperopt_loss, trades.Result([], [], pd.Series([1.0, 1.0]), {}, None), None, 365.25, 0)  # refuses an unknown loss at once
     exchange, pairs, timeframe, frames, first, last, probe, rules = load_pairs(a, ws, cls, params)
-    judged = trades.causality(lambda: instance(cls, params), frames[pairs[0]], ws.config, np.random.default_rng(ws.config["seed"]))
+    judged = trades.causality_all(lambda: instance(cls, params), frames, ws.config)
     if judged["status"] == "fail":
         raise UsageError(f"{cls.__name__} fails the look-ahead check ({judged['summary']}): searching its settings would only find the best way to use the future")
     holdout = 0.3 if a.holdout is None else a.holdout
@@ -409,7 +421,9 @@ def run_hyperopt(a, ws):
     for f in frames.values():
         union = union.union(f.index)
     inside = union if first is None else union[union >= first]
-    split = inside[int(len(inside) * (1 - holdout))] if holdout and len(inside) > 100 else None
+    split = inside[int(len(inside) * (1 - holdout))].normalize() if holdout and len(inside) > 100 else None  # a whole day, so that --timerange can say it
+    if split is not None and not ((inside < split).sum() > 30 and (inside >= split).sum() > 30):
+        split = None
     train = {p: f if split is None else f[f.index < split] for p, f in frames.items()}
     periods = validate.periods_of(frames[pairs[0]], ws.config)
     bar = int(ids.step(timeframe).total_seconds() // 60)
@@ -1054,8 +1068,9 @@ def run_paper(a, ws):
         _, pairs, timeframe, frames, _, _, probe, rules = load_pairs(shown, ws, cls, params)
         if rules.stake == "unlimited":
             raise UsageError("paper trading needs a stake amount: --stake-amount 100 (or stake_amount in backproof.json)")
-        story = paper.cycle(frames, lambda p: instance(cls, params), rules, since, [paper.key(t) for t in (before or {}).get("closed", [])])
-        judged = trades.causality(lambda: instance(cls, params), frames[pairs[0]], ws.config, np.random.default_rng(ws.config["seed"]))
+        told = (before or {}).get("closed", [])
+        story = paper.cycle(frames, lambda p: instance(cls, params), rules, since, [paper.key(t) for t in told], told)
+        judged = trades.causality_all(lambda: instance(cls, params), frames, ws.config)
         story["valid"] = judged["status"] != "fail"
         paper.save(path, story)
         last = story
@@ -1064,6 +1079,8 @@ def run_paper(a, ws):
                   + "".join(f"\n  new trade: {t['pair']} {'long' if t['side'] > 0 else 'short'} {t['entered']} -> {t['left']} {t['profit']:+,.2f} ({t['reason']})"
                             for t in story["new_closed"])
                   + (f"\n  wanted at the next open: {story['wanted_at_next_open']}" if story["wanted_at_next_open"] else "")
+                  + (f"\n  WARNING: {len(story['revised'])} trade(s) told earlier are different now: the stored candles changed since the last cycle "
+                     "(a re-download revises history): " + ", ".join(f"{t['pair']} {t['entered']}" for t in story["revised"][:5]) if story["revised"] else "")
                   + "".join(f"\n  warning: only {n} bars before --since for {p}: a strategy with a long window has not started yet (--warmup-days)"
                             for p, n in story["bars_before_since"].items() if n < 100)
                   + ("" if story["valid"] else "\n  INVALID: the strategy fails the look-ahead check"), flush=True)
@@ -1115,10 +1132,13 @@ def run_kelly(a, ws=None):
         grid = np.linspace(0, max(min(2 * full, a.cap), 0.5), 41)
         curve = sizing.growth_curve(rets, grid)
     half = full / 2
-    out = {"subject": what, "kelly_fraction": full, "half_kelly": half, "growth_at_kelly": float(np.interp(full, grid, curve)) if full else 0.0}
+    out = {"subject": what, "kelly_fraction": full, "half_kelly": half, "growth_at_kelly": (sizing.growth(rets, full) if a.win_rate is None else float(np.sum(weights * np.log(1 + full * rets)))) if full else 0.0,
+           "at_the_cap": a.win_rate is None and bool(full >= a.cap * (1 - 1e-6))}
     graphs = [charts.scatter("Long-run growth by fraction invested", "fraction of the account", "mean log growth per period",
                              {"Growth": list(zip(grid, curve))}, "The top of the curve is the Kelly fraction; past twice of it growth turns negative.")]
     text = (f"**Kelly criterion for {what}**: the fraction that maximises long-run growth is {full:.1%}" + (f" (half Kelly {half:.1%})" if full else "")
+            + (f"\n\nThis is the cap (--cap {a.cap:g}), not an optimum: the returns have no loss large enough to stop the growth from rising with leverage."
+               if out["at_the_cap"] else "")
             + ("\n\nThere is no positive edge here: the best fraction is zero." if not full else "")
             + "\n\nThis fraction assumes the future looks like the sample, which it does not: it is the most that is sensible, and half of it is common practice.")
     out["report"] = report.save(ws, "kelly", out, text, graphs) if ws else None
@@ -1126,17 +1146,20 @@ def run_kelly(a, ws=None):
 
 
 def run_tree(a):
+    if a.steps > 20_000:
+        raise UsageError("at most 20000 steps")
     try:
         price, delta, gamma = trees.tree_price(a.spot, a.strike, a.days / 365, a.rate, a.vol, a.type, a.style == "american", a.steps)
     except ValueError as e:
         raise UsageError(str(e)) from None
     option_inputs(spot=a.spot, strike=a.strike, days=a.days, vol=a.vol, rate=a.rate)
     exact = float(options.bs_price(a.spot, a.strike, a.days / 365, a.rate, a.vol, a.type))
+    european = trees.tree_price(a.spot, a.strike, a.days / 365, a.rate, a.vol, a.type, False, a.steps)[0] if a.style == "american" else price
     out = {"style": a.style, "type": a.type, "tree_price": price, "delta": delta, "gamma": gamma, "steps": a.steps, "black_scholes": exact,
-           "early_exercise_premium": price - exact if a.style == "american" else None}
+           "european_tree_price": european, "early_exercise_premium": price - european if a.style == "american" else None}
     rows = [("Tree price", f"{price:.6g}"), ("Delta", f"{delta:.4f}"), ("Gamma", f"{gamma:.5f}"), ("Black-Scholes (European)", f"{exact:.6g}")]
     if a.style == "american":
-        rows.append(("Early exercise premium", f"{price - exact:+.6g}"))
+        rows += [("European price on the same tree", f"{european:.6g}"), ("Early exercise premium (American minus European tree)", f"{price - european:+.6g}")]
     text = f"**{a.style.capitalize()} {a.type}**, {a.steps} steps\n\n" + report.table(["", "Value"], rows)
     return out, text, 0
 
@@ -1172,6 +1195,8 @@ def run_frontier(a, ws):
             f"{'long only' if long_only else 'shorts allowed'}\n\n"
             + report.table(["Portfolio", "Return per year", "Volatility", "Sharpe"] + a.symbols,
                            [(r["portfolio"], report.percent(r["return"]), f"{r['volatility']:.0%}", f"{r['sharpe']:.2f}", *(f"{w:.0%}" for w in r["weights"].values())) for r in rows])
+            + (f"\n\nThe largest position is {max(abs(w) for r in rows for w in r['weights'].values()):.0%} of the account: shorts allowed make weights like these leveraged bets."
+               if not long_only and max(abs(w) for r in rows for w in r['weights'].values()) > 2 else "")
             + "\n\nThese weights are the best ones **in hindsight**, on the same data that measured them: expected returns are estimated very badly, and the "
               "maximum Sharpe portfolio mostly bets on whichever asset did best. `portfolio` tests weights chosen from past data on the data after it.")
     out["report"] = report.save(ws, "frontier_" + "_".join(a.symbols)[:60], out, text, graphs)
@@ -1180,6 +1205,8 @@ def run_frontier(a, ws):
 
 def run_kalman(a, ws):
     from backproof.quant import kalman as kal
+    if not a.process >= 0 or a.window < 5:
+        raise UsageError("--process is 0 or more and --window at least 5")
     both = common_closes(ws, a, [a.first, a.second])
     x, y = np.log(both[a.second].to_numpy()), np.log(both[a.first].to_numpy())
     try:

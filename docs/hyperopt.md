@@ -20,12 +20,12 @@ ones with the smallest loss. It is built so that the result is not trusted more 
 - **Losses** (smaller is better; `list-hyperoptloss`): `OnlyProfitHyperOptLoss`, `SharpeHyperOptLoss`, `SortinoHyperOptLoss`,
   `CalmarHyperOptLoss`, `MaxDrawDownHyperOptLoss`, `ProfitDrawDownHyperOptLoss`. The names follow Freqtrade's; the formulas are
   backproof's own and listed by the command. A candidate with fewer closed trades than `--min-trades` is worse than any other.
-- **Data kept out.** Every epoch runs on the first 70% of the period only (`--holdout 0.3`, from 0 to 0.9). The best five are then
+- **Data kept out.** Every epoch runs on the first 70% of the period only (`--holdout 0.3`, from 0 to 0.9), cut at the start of a whole day so that `--timerange` can say it. The best five are then
   run on the rest, which did not choose them, and shown in the last column. `--holdout 0` keeps nothing out, and says so.
 - **How many were tried.** The deflated Sharpe ratio of the best candidate, given the number of candidates, is printed with a
   warning: the best of many looks good by luck. It is read on the data that chose it.
 - **Exits.** `--set stoploss=-0.1 --set minimal_roi='{"0": 0.05}'` fixes exit settings by hand (also in `backtest --pairs`).
 
-Every epoch is written to `results/hyperopt_*.json`. `hyperopt-show` prints the settings of one epoch and the exact `backtest`
+Every epoch is written to `results/hyperopt_*.json`; the file name carries the options of the search (seed, epochs, loss, spaces...), so a search with other options never replaces another. `hyperopt-show` prints the settings of one epoch and the exact `backtest`
 command that reproduces it on the period the search ran on (the `--timerange` leaves out the data kept out); a test checks that this
 command gives the same trades and profit as the epoch did. A strategy that fails the look-ahead check is refused before the search.

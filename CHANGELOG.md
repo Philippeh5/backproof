@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.14.2
+Found by a fourth independent trial.
+- `hyperopt`: the search period ends at the start of a whole day, so the printed `--timerange` reproduces an hourly epoch exactly; result files carry the options of the search.
+- `paper` warns when stored candles were revised and trades told earlier changed.
+- `frontier --allow-short` no longer fails on three assets, and says when there is no maximum Sharpe portfolio.
+- Holes inside stored files are fetched again; shares are not reported as having holes; the backtest warns about holes.
+- Open trades are valued net of the entry fee; `tree` gives the early exercise premium against the European tree (and caps steps); `kelly` says when it hit the cap.
+- **Newly refused:** `fee` above 2%, a `minimal_roi` whose profit rises with time, a non-boolean `trailing_stop`, `--process` below 0, a reversed `--timerange`.
+
 ## 0.14.1
 - The efficient frontier and the portfolio weights use an exact solver: the iterative one failed on some platforms (found by the CI).
 - Tests no longer assume `/` in file paths, which broke them on Windows.

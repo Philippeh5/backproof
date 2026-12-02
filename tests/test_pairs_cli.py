@@ -75,7 +75,7 @@ def test_the_mode_runs_and_says_what_it_did(pairs):
     assert found["trades_file"] and len(pd.read_csv(found["trades_file"])) == found["closed_trades"]
     assert all(t["stake"] == 500.0 for t in found["trades"]) and "causality" in found
     text = run(pairs, "backtest", "-s", "SmaCross", "--pairs", "BTC/USDT", "--timerange", "20220101-")[1]
-    assert "checked by `backproof validate`" in text and "Look-ahead check on BTC/USDT" in text
+    assert "checked by `backproof validate`" in text and "Look-ahead check: decisions of 1 pair(s)" in text
 
 
 def test_the_timerange_ends_before_its_last_day_like_a_download(pairs):
