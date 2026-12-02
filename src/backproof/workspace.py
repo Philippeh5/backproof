@@ -131,6 +131,14 @@ ENV_EXAMPLE = """# Copy this file to .env and fill in what you use. The .env fil
 # Public candles from exchanges need no key. These are for sources that sell access to their data:
 # COINGECKO_API_KEY=
 # TWELVEDATA_API_KEY=
+# Live trading on Binance spot (docs/live-trading.md). Sandbox keys first; use keys that can trade but NOT withdraw:
+# BINANCE_TESTNET_API_KEY=
+# BINANCE_TESTNET_API_SECRET=
+# BINANCE_API_KEY=
+# BINANCE_API_SECRET=
+# Telegram notices and commands from `trade` (your chat only): create a bot with @BotFather
+# TELEGRAM_BOT_TOKEN=
+# TELEGRAM_CHAT_ID=
 """
 
 

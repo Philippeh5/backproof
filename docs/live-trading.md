@@ -1,16 +1,25 @@
-# Live trading: the rules it must follow (design)
+# Live trading: the rules it obeys
 
-**Status: designed, not released.** `backproof` sends no order today. This page fixes the rules that the live mode must obey
-before it exists, so that they are not decided in a hurry later. The paper mode (`backproof paper`) already runs a strategy forward
-on real candles with nothing sent anywhere, and the order logic in `live.py` is tested against a fake exchange that fails on
-purpose. What is missing on purpose is the adapter that talks to a real exchange.
+**Status: Binance spot adapter written, tested only against a strict simulated exchange, never against a real one.** Trading is
+risky: you can lose everything you put in, and this software has no warranty (MIT). Try the sandbox first
+(`BINANCE_TESTNET_API_KEY` / `BINANCE_TESTNET_API_SECRET` in `.env`), then a stake you can lose. `backproof trade -s Strategy
+--pairs BTC/USDT --stake-amount 50 --max-open-trades 1 --once` runs one cycle in the sandbox; `--live` is real money.
 
-## Who may do what
+## Design choices to know
+- **Spot only**: no shorts, no margin, no futures. A short wish is refused.
+- **The bot has its own book**: it holds, and sells, only what its own fills in the journal say; coins already in your wallet are never touched.
+- **Start**: the first cycle acts on what the strategy wants *now*; an entry the strategy made earlier is not chased. The start is kept across restarts.
+- **Candles must be fresh** (`--max-age`); a run on stale data is refused. With `--max-slippage`, a fill further from the expected price halts the bot.
+- **One bot per directory** (a lock file).
+- **No protection against an agent or a person with a terminal and your keys.** Keep keys trade-only (no withdrawal) and address-restricted.
+- Only `src/backproof/venues/binance_spot.py` sends orders, through an allow-list of ccxt calls; a test fails if withdrawal, transfer, margin or futures words appear.
 
-- **Only the owner of the keys starts live trading, on a terminal he is sitting at.** Starting it asks for a confirmation typed by
-  hand that names the stake cap, the number of open trades and the daily loss limit. The confirmation is **refused** when the
-  output is JSON, when the input is not a terminal, and when run by a script or an agent. There is no `--yes`.
-- **Agents never start it, never read `.env`, never look for the command.** `skill` says so.
+## Same settings as Freqtrade, nothing more
+`trade` takes the settings you know: `--stake-amount` (an amount or `unlimited`, the free balance shared by the free slots, 99% of it),
+`--max-open-trades`, the exit settings (`stoploss`, `minimal_roi`, `trailing_stop*`), `--timeframe`, `--pairs`, with the defaults of
+`backproof.json`. It runs on the test network until you say `--live` (like `dry_run: false`). There is no typed confirmation and no required
+limit. Two optional extras Freqtrade does not have: `--daily-loss-limit` and `--max-slippage`.
+- **Agents never start it, never read `.env`.** The tool's `skill` says so.
 - **The web page can never reach it.** The page has no password.
 - **CI never runs it.** Tests use a fake exchange.
 
@@ -21,10 +30,9 @@ purpose. What is missing on purpose is the adapter that talks to a real exchange
 - Use keys that can **trade but not withdraw**, restricted to the machine's address if the exchange allows it. Try them on the
   exchange's sandbox or with a tiny stake first.
 
-## Limits that cannot be left out
+## Limits
 
-- A **stake amount** (never `unlimited`), a **maximum number of open trades**, and a **daily loss limit** after which no new
-  trade opens until the next day. Starting without them is refused.
+- Optional **daily loss limit**: after it, no new trade opens until the next day.
 - A **kill switch**: while a file named `STOP` exists in the directory, no order is sent and open positions are left as they are
   until the owner decides. It is checked before every order.
 
@@ -46,5 +54,12 @@ own stop orders for protection.
 
 ## Order of work
 
-1. Paper trading (done). 2. The order logic and its failure tests (done, against a fake exchange). 3. An adapter for one exchange,
-tried on its sandbox, reviewed by the owner before any real order. 4. Telegram notices.
+1. Paper trading (done). 2. The order logic and its failure tests (done, fake exchange). 3. Binance spot adapter (written; sandbox trial by its owner still to do). 4. Telegram notices (done, send-only).
+
+
+## Telegram
+Put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env` (bot from @BotFather). `trade` then sends a message for each order, each difference with the
+exchange, a STOP, and when it stops on an error. It also answers Freqtrade's commands, **from that one chat only** (other chats are ignored):
+`/status` `/count` `/balance` `/profit` `/stopentry` `/startentry` `/forceexit <pair|all>` `/stop` `/start` `/help` `/version`.
+No command changes a setting, reads a key or buys; `/forceexit` sells only what the bot holds. Messages sent while the bot was off are forgotten at
+startup. A failed notice never stops the bot and never shows the token. Anyone who controls your Telegram account controls these commands: protect it.

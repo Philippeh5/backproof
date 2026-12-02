@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.15.0
+- `trade`: live trading on Binance spot (ccxt), **test network by default**; real money with `--live`. Same settings as Freqtrade (`--stake-amount` an amount or `unlimited`, `--max-open-trades`,
+  exits, defaults from `backproof.json`); optional `--daily-loss-limit` and `--max-slippage`; a `STOP` file halts it.
+- Orders carry a deterministic client id, are never resent after a timeout (the exchange is asked first), every step goes to `live/journal-*.jsonl`.
+- The bot only sells what its own fills say it bought; no shorts on spot; it does not chase an entry it missed.
+- Only `src/backproof/venues/binance_spot.py` sends orders, through an allow-list of ccxt calls (no withdrawal, transfer, margin or futures).
+- Telegram from `trade`: notices and Freqtrade's commands (`/status /balance /profit /count /stopentry /startentry /forceexit /stop /start`), from your chat only (`docs/live-trading.md`).
+- **Tested only against a strict simulated exchange**, not yet against a real sandbox.
+
 ## 0.14.2
 Found by a fourth independent trial.
 - `hyperopt`: the search period ends at the start of a whole day, so the printed `--timerange` reproduces an hourly epoch exactly; result files carry the options of the search.

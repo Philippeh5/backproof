@@ -1,15 +1,21 @@
-"""The order logic of live trading, against any exchange that offers the `Venue` interface. No real exchange is reachable from here:
-the adapter for one is a later, separately reviewed step (docs/live-trading.md)."""
+"""The order logic of live trading, against any exchange that offers the `Venue` interface.
+
+Rules it enforces (docs/live-trading.md): every limit is required, an order is never sent twice, what the bot holds is what *its own fills*
+say (never the wallet: a balance that was there before is not the bot's), a short is refused on a venue that cannot short, sizes are
+rounded down to what the exchange accepts, a fill far from the expected price stops the cycle, and a kill-switch file stops everything.
+"""
 import hashlib
 import json
 import os
 from collections import namedtuple
+from datetime import datetime, timezone
 from pathlib import Path
 
 from backproof.errors import UsageError
 
-Order = namedtuple("Order", "client_id pair side units reduce_only")
+Order = namedtuple("Order", "client_id pair side units reduce_only expected_price")
 Limits = namedtuple("Limits", "stake max_open daily_loss")
+Plan = namedtuple("Plan", "orders skipped")
 
 
 class Timeout(Exception):
@@ -21,22 +27,35 @@ class Rejected(Exception):
 
 
 class Venue:
-    """What the order logic needs from an exchange."""
+    """What the order logic needs from an exchange. `spot` venues cannot sell what they do not hold."""
 
-    def positions(self):
-        """{pair: signed units held}"""
-        raise NotImplementedError
+    name = ""
+    spot = True
 
-    def open_orders(self):
-        """[client ids of orders still working]"""
-        raise NotImplementedError
-
-    def find(self, client_id):
-        """The state of an order known by its id (a dict with 'status' and 'units'), or None if the exchange never saw it."""
+    def find(self, pair, client_id):
+        """The order known by this id on this pair: {'status', 'filled', 'average', 'fee_base', 'fee_quote'}; None if the exchange never saw it."""
         raise NotImplementedError
 
     def place(self, order):
-        """Send an order. Raises Timeout or Rejected."""
+        """Send a market order. Raises Timeout (outcome unknown) or Rejected."""
+        raise NotImplementedError
+
+    def open_orders(self):
+        raise NotImplementedError
+
+    def price(self, pair):
+        raise NotImplementedError
+
+    def rules(self, pair):
+        """{'step': smallest size step or None, 'min_units': , 'min_cost': } of a pair."""
+        raise NotImplementedError
+
+    def free_quote(self, pair):
+        """The free balance of the quote currency of `pair` (needed only for a stake of "unlimited")."""
+        raise NotImplementedError
+
+    def round_units(self, pair, units):
+        """Down to what the exchange accepts, never up."""
         raise NotImplementedError
 
 
@@ -47,10 +66,15 @@ def client_id(strategy, pair, bar, action):
 
 
 def check_limits(limits):
-    if limits is None or limits.stake is None or limits.stake in ("unlimited", 0) or limits.max_open is None or limits.daily_loss is None:
-        raise UsageError("a stake amount, a maximum number of open trades and a daily loss limit are all required")
-    if not (limits.stake > 0 and limits.max_open >= 1 and limits.daily_loss > 0):
-        raise UsageError("the stake, the number of open trades and the daily loss limit must be positive")
+    """The stake is an amount or "unlimited" (the free balance shared between the free slots, as in Freqtrade); the daily loss limit is optional."""
+    if limits is None or limits.stake is None or limits.max_open is None:
+        raise UsageError("a stake amount and a maximum number of open trades are needed")
+    if not ((limits.stake == "unlimited" or limits.stake > 0) and limits.max_open >= 1 and (limits.daily_loss is None or limits.daily_loss > 0)):
+        raise UsageError("the stake, the number of open trades and the daily loss limit (if any) must be positive")
+
+
+def now_utc():
+    return datetime.now(timezone.utc)
 
 
 class Journal:
@@ -58,91 +82,193 @@ class Journal:
 
     def __init__(self, path):
         self.path = Path(path)
+        self.path.parent.mkdir(exist_ok=True, parents=True)
 
     def add(self, **entry):
+        entry.setdefault("at", now_utc().isoformat(timespec="seconds"))
         with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, default=str) + "\n")
             f.flush()
             os.fsync(f.fileno())
 
-    def seen(self):
+    def rows(self):
         if not self.path.is_file():
-            return {}
-        out = {}
+            return []
+        out = []
         for line in self.path.read_text("utf-8").splitlines():
             try:
-                row = json.loads(line)
+                out.append(json.loads(line))
             except ValueError:
                 continue
-            out[row["client_id"]] = row
         return out
 
+    def seen(self):
+        return {r["client_id"]: r for r in self.rows() if "client_id" in r and r.get("outcome") != "fill"}
 
-def plan(strategy, bar, wanted, held, price, limits, lost_today=0.0):
-    """Orders to send now. `wanted`: {pair: -1, 0 or 1} decided at the last close; `held`: {pair: signed units on the exchange};
-    `price`: {pair: last price}. Entries stop when the limits say so; exits never do."""
+
+class Book:
+    """What the bot holds and has lost, from its own fills in the journal. The wallet is never read: a coin that was there before the bot
+    started is not the bot's to sell."""
+
+    def __init__(self, journal):
+        self.journal = journal
+
+    def _walk(self):
+        units, cost, realised = {}, {}, []
+        for r in self.journal.rows():
+            if r.get("outcome") != "fill":
+                continue
+            pair, size, price, fee = r["pair"], float(r["units"]), float(r["price"]), float(r.get("fee_quote", 0.0))
+            if r["side"] == "buy":
+                units[pair] = units.get(pair, 0.0) + size
+                cost[pair] = cost.get(pair, 0.0) + size * price + fee
+            else:
+                have = units.get(pair, 0.0)
+                sold = min(size, have)
+                average = cost.get(pair, 0.0) / have if have > 0 else price
+                realised.append((r["at"], sold * price - fee - sold * average))
+                units[pair] = have - sold
+                cost[pair] = cost.get(pair, 0.0) - sold * average
+        return units, realised
+
+    def positions(self):
+        return {p: u for p, u in self._walk()[0].items() if u > 1e-12}
+
+    def lost_today(self, day=None):
+        """Money lost today (a positive number) by the trades the bot closed, after gains."""
+        day = day or now_utc().date().isoformat()
+        total = sum(p for at, p in self._walk()[1] if at[:10] == day)
+        return max(-total, 0.0)
+
+
+def round_down(venue, pair, units):
+    return float(venue.round_units(pair, units))
+
+
+def venue_quote(pair):
+    return pair.split("/")[-1].split(":")[0]
+
+
+def plan(strategy, bar, wanted, held, price, limits, lost_today, venue):
+    """Orders to send now, and what was left out and why. `wanted`: {pair: -1, 0 or 1} decided at the last close; `held`: {pair: units the
+    bot holds}; `price`: {pair: last price}. `lost_today` is required: without it the daily loss limit would be silently off.
+    Entries stop when the limits say so; exits never do."""
     check_limits(limits)
-    orders, open_count = [], sum(1 for u in held.values() if abs(u) > 0)
+    if lost_today is None:
+        raise UsageError("the loss of the day must be given")
+    spent = {}
+    orders, skipped, open_count = [], [], sum(1 for u in held.values() if u > 1e-12)
+    if venue.spot and any(side < 0 for side in wanted.values()):
+        raise UsageError("the strategy wants a short on " + ", ".join(p for p, s in wanted.items() if s < 0)
+                         + ": a spot market cannot short, and the bot never sells what it did not buy")
     for pair, side in wanted.items():
         units = held.get(pair, 0.0)
-        if abs(units) > 0 and (side == 0 or (side > 0) != (units > 0)):
-            orders.append(Order(client_id(strategy, pair, bar, "exit"), pair, "sell" if units > 0 else "buy", abs(units), True))
+        if units > 1e-12 and side <= 0:  # leaving is always allowed, and only what the bot bought is sold
+            orders.append(Order(client_id(strategy, pair, bar, "exit"), pair, "sell", round_down(venue, pair, units), True, price[pair]))
             open_count -= 1
     for pair, side in wanted.items():
-        if side == 0 or abs(held.get(pair, 0.0)) > 0 and (side > 0) == (held[pair] > 0):
+        if side <= 0 or held.get(pair, 0.0) > 1e-12:
             continue
-        if open_count >= limits.max_open or lost_today >= limits.daily_loss:
+        if open_count >= limits.max_open:
+            skipped.append((pair, "no free slot"))
             continue
-        orders.append(Order(client_id(strategy, pair, bar, "enter"), pair, "buy" if side > 0 else "sell", limits.stake / price[pair], False))
+        if limits.daily_loss is not None and lost_today >= limits.daily_loss:
+            skipped.append((pair, "daily loss limit reached"))
+            continue
+        if limits.stake == "unlimited":  # the free balance (99%) shared by the slots still free, the spending of this cycle already taken off
+            stake = (venue.free_quote(pair) * 0.99 - spent.get(venue_quote(pair), 0.0)) / max(limits.max_open - open_count, 1)
+        else:
+            stake = limits.stake
+        units = round_down(venue, pair, stake / price[pair])
+        rules = venue.rules(pair)
+        if units <= 0 or units < (rules.get("min_units") or 0) or units * price[pair] < (rules.get("min_cost") or 0):
+            skipped.append((pair, f"the stake buys {units} units, below the exchange's minimum"))
+            continue
+        if units * price[pair] > stake * (1 + 1e-9):
+            skipped.append((pair, "rounding would exceed the stake"))
+            continue
+        orders.append(Order(client_id(strategy, pair, bar, "enter"), pair, "buy", units, False, price[pair]))
+        spent[venue_quote(pair)] = spent.get(venue_quote(pair), 0.0) + units * price[pair]
         open_count += 1
-    return orders
+    return Plan(orders, skipped)
 
 
-def execute(venue, orders, journal, stop_file=None):
-    """Send each order once. Returns {client_id: outcome}. Outcomes: sent, already_there, rejected, unknown (to be checked later), halted."""
-    out, known = {}, journal.seen()
+def execute(venue, orders, journal, stop_file=None, max_slippage=None):
+    """Send each order once. Returns {client_id: outcome}: filled, sent, already_there, rejected, unknown (to be checked later), halted.
+    A fill more than `max_slippage` (a fraction) away from the expected price halts the rest of the cycle."""
+    out, known, halted = {}, journal.seen(), False
     for order in orders:
-        if stop_file is not None and Path(stop_file).exists():
+        if halted or (stop_file is not None and Path(stop_file).exists()):
             out[order.client_id] = "halted"
-            journal.add(client_id=order.client_id, pair=order.pair, outcome="halted", why="kill switch")
+            journal.add(client_id=order.client_id, pair=order.pair, outcome="halted", why="kill switch or a fill far from the expected price")
             continue
-        if order.client_id in known and known[order.client_id].get("outcome") in ("sent", "already_there", "unknown"):
-            out[order.client_id] = "already_there" if known[order.client_id]["outcome"] != "unknown" else _recheck(venue, order, journal)
+        previous = known.get(order.client_id)
+        if previous and previous.get("outcome") in ("sent", "filled", "already_there"):
+            out[order.client_id] = "already_there"
             continue
-        found = venue.find(order.client_id)  # maybe a previous run sent it and died before writing the answer down
+        if previous and previous.get("outcome") == "unknown":
+            out[order.client_id] = _settle(venue, order, journal, "checked again")
+            continue
+        try:
+            found = venue.find(order.pair, order.client_id)  # maybe a previous run sent it and died before writing the answer down
+        except Timeout:
+            out[order.client_id] = "unknown"
+            journal.add(client_id=order.client_id, pair=order.pair, outcome="unknown", why="the exchange could not be asked: nothing was sent")
+            continue
         if found is not None:
             out[order.client_id] = "already_there"
             journal.add(client_id=order.client_id, pair=order.pair, outcome="already_there", status=found.get("status"))
+            _record_fill(order, found, journal)
             continue
         journal.add(client_id=order.client_id, pair=order.pair, side=order.side, units=order.units, outcome="about_to_send")
         try:
             venue.place(order)
-            out[order.client_id] = "sent"
         except Rejected as e:
             out[order.client_id] = "rejected"
             journal.add(client_id=order.client_id, pair=order.pair, outcome="rejected", why=str(e)[:200])
             continue
         except Timeout:
-            out[order.client_id] = _recheck(venue, order, journal)
+            out[order.client_id] = _settle(venue, order, journal, "checked after a timeout")
             continue
-        journal.add(client_id=order.client_id, pair=order.pair, outcome="sent")
+        out[order.client_id] = _settle(venue, order, journal, "sent")
+        fill = [r for r in journal.rows() if r.get("client_id") == order.client_id and r.get("outcome") == "fill"]
+        if fill and max_slippage is not None and abs(float(fill[-1]["price"]) / order.expected_price - 1) > max_slippage:
+            halted = True
+            journal.add(client_id=order.client_id, pair=order.pair, outcome="slippage_alert", expected=order.expected_price, price=fill[-1]["price"])
     return out
 
 
-def _recheck(venue, order, journal):
-    """After a timeout: ask the exchange, and never send again blindly."""
-    found = venue.find(order.client_id)
-    outcome = "sent" if found is not None else "unknown"
-    journal.add(client_id=order.client_id, pair=order.pair, outcome=outcome, why="checked after a timeout")
-    return outcome
+def _record_fill(order, found, journal):
+    filled = float(found.get("filled") or 0.0)
+    if filled <= 0:
+        return False
+    fee_base = float(found.get("fee_base") or 0.0)
+    units = filled - fee_base if order.side == "buy" else filled  # a fee paid in the coin bought is not held
+    journal.add(client_id=order.client_id, pair=order.pair, outcome="fill", side=order.side, units=units, price=float(found["average"]),
+                fee_quote=float(found.get("fee_quote") or 0.0))
+    return True
+
+
+def _settle(venue, order, journal, why):
+    """Ask the exchange about an order, write what it says, and never send it again blindly."""
+    try:
+        found = venue.find(order.pair, order.client_id)
+    except Timeout:
+        found = None
+    if found is None:
+        journal.add(client_id=order.client_id, pair=order.pair, outcome="unknown", why=why)
+        return "unknown"
+    filled = _record_fill(order, found, journal)
+    journal.add(client_id=order.client_id, pair=order.pair, outcome="filled" if filled else "sent", status=found.get("status"), why=why)
+    return "filled" if filled else "sent"
 
 
 def reconcile(intended, held):
-    """Differences between what the strategy intends to hold (signed units, or just the side) and what the exchange holds.
-    Nothing here is corrected automatically: they are returned to be shown to the owner."""
+    """Differences between what the strategy intends to hold and what the bot's own fills say it holds. Nothing is corrected automatically:
+    they are returned to be shown to the owner."""
     odd = {}
     for pair in set(intended) | set(held):
         want, have = intended.get(pair, 0), held.get(pair, 0.0)
-        if (want == 0) != (abs(have) < 1e-12) or (want != 0 and abs(have) >= 1e-12 and (want > 0) != (have > 0)):
+        if (want == 0) != (abs(have) < 1e-12):
             odd[pair] = {"intended": want, "held": have}
     return odd

@@ -5,7 +5,7 @@
 **Backtest a trading strategy in the terminal, then try hard to prove the result wrong.**
 
 Most backtests look good. `backproof validate` looks for the usual reasons why: a peek at future data, costs, luck, a parameter
-search that fitted the past. It is a research tool: it uses public data, needs no account or key, and **never places an order**.
+search that fitted the past. It is a research tool: it uses public data, needs no account or key, and places no order unless you run `trade` yourself with your own keys (see below).
 
 ## Quick start
 
@@ -121,8 +121,9 @@ backproof paper -s SmaCross --pairs BTC/USDT ETH/USDT --timeframe 1h --stake-amo
 
 `kalman` estimates `y = beta x + alpha` on log prices with a Kalman filter: beta and alpha follow random walks (the intercept ten times
 slower than `--process` allows beta), the measurement noise comes from a regression on the first fifth of the data, and each value uses data up to its date.
-`paper` runs a strategy forward on real candles and sends no order anywhere: [docs/live-trading.md](docs/live-trading.md) says how live
-trading will have to behave before it exists.
+`paper` runs a strategy forward on real candles and sends no order anywhere. `trade` sends orders to Binance spot, in its sandbox by default;
+real money needs `--live`; the settings are those of Freqtrade. **Trading is risky and you can lose everything you put in; this software comes with no warranty, and
+it has been tried only against a simulated exchange.** Read [docs/live-trading.md](docs/live-trading.md) first.
 
 ## How fragile is it?
 

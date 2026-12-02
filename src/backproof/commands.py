@@ -1092,6 +1092,60 @@ def run_paper(a, ws):
     return out, f"Paper trading of {cls.__name__}: equity {last['equity']:,.2f} as of {last['as_of']}; the story is in {path}. No order was sent anywhere.", 0 if last["valid"] else 1
 
 
+def run_trade(a, ws):
+    """Live trading on Binance spot: the sandbox unless --live; see docs/live-trading.md."""
+    import time
+    from backproof import __version__, live, notify, trade, venues
+    if (a.exchange or "binance") != "binance":
+        raise UsageError("live trading is only available on binance (spot)")
+    stake = stake_of(a.stake_amount, ws)
+    max_open = a.max_open_trades or ws.config["max_open_trades"]
+    if a.daily_loss_limit is not None and not a.daily_loss_limit > 0:
+        raise UsageError("--daily-loss-limit is a positive amount")
+    limits = live.Limits(stake, max_open, a.daily_loss_limit)
+    live.check_limits(limits)
+    sandbox = not a.live
+    cls = strategy.get(ws, a.strategy)
+    params = parameters(cls, a.param)
+    cls = hyperopt.with_exits(cls, overrides(a.set))
+    probe = instance(cls, params)
+    timeframe = a.timeframe or probe.timeframe or ws.config["timeframe"]
+    pairs = list(dict.fromkeys(a.pairs or ws.config["exchange"]["pair_whitelist"]))
+    if not pairs or any(download.META.search(p) for p in pairs):
+        raise UsageError("name the pairs with --pairs BTC/USDT ETH/USDT (no patterns)")
+    mode = "sandbox" if sandbox else "live"
+    rules = trades.exit_rules(probe, stake, max_open, ws.config["cash"], ws.config["fee"], ws.config["slippage"])
+    judged = trades.causality_all(lambda: instance(cls, params), {p: data.load(ws, ids.stem("binance", p, timeframe)) for p in pairs}, ws.config)
+    if judged["status"] == "fail":
+        raise UsageError(f"{cls.__name__} fails the look-ahead check ({judged['summary']}): it would trade on the future in backtests and on nothing real live")
+    venue = venues.get("binance", ws.root, sandbox)
+    folder = ws.root / "live"
+    journal, state, stop = live.Journal(folder / f"journal-{mode}.jsonl"), folder / f"state-{mode}.json", ws.root / "STOP"
+    print(("SANDBOX: the test network, no real money." if sandbox else "REAL MONEY.") + f" {cls.__name__} on {', '.join(pairs)}, {timeframe} bars. "
+          "A STOP file in this directory stops all orders.", flush=True)
+    runs = 1 if a.once else a.max_runs
+    count, last = 0, None
+    notices = notify.from_env(ws.root)
+    notices.drain()
+    control = notify.Control(venue, journal, pairs, limits, stop, __version__)
+    with trade.Lock(folder / "lock"):
+        while True:
+            count += 1
+            try:
+                last = trade.cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, state, stop, a.max_slippage, a.max_age, control=control)
+            except Exception as e:
+                notices.send(f"[{mode}] the bot stopped: {type(e).__name__}: {str(e)[:300]}")
+                raise
+            notices.cycle(mode, last)
+            print(f"[{last.get('bar', 'halted')}] held {last.get('held', {})}, lost today {last.get('lost_today', 0):.2f}"
+                  + (f", DIFFERENCES {last['differences']}" if last.get("differences") else ""), flush=True)
+            if (runs and count >= runs) or stop.exists():
+                break
+            width = ids.step(timeframe)
+            notices.wait(a.every if a.every is not None else max((trade.now().floor(width) + width + pd.Timedelta(seconds=20) - trade.now()).total_seconds(), 20), control)
+    return {"mode": mode, "last": last, "journal": str(journal.path)}, f"{mode} cycle done; journal in {journal.path}. Nothing was sent when a STOP file exists.", 0
+
+
 def argparse_namespace(a):
     """The options the multi-pair loader reads, without the ones paper trading does not use."""
     import argparse
