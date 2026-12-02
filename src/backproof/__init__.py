@@ -1,2 +1,2 @@
 """backproof: backtest a strategy, then try hard to prove the result wrong."""
-__version__ = "0.19.0"
+__version__ = "0.20.0"

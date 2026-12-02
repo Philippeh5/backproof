@@ -8,7 +8,7 @@ from `.env`: `BINANCE_TESTNET_API_KEY` and `BINANCE_TESTNET_API_SECRET` for the 
 from backproof import env, live
 from backproof.errors import UsageError
 
-ALLOWED = ("load_markets", "market", "fetch_ticker", "create_order", "fetch_order", "fetch_open_orders", "fetch_my_trades", "amount_to_precision", "fetch_balance")
+ALLOWED = ("load_markets", "market", "fetch_ticker", "create_order", "fetch_order", "fetch_open_orders", "fetch_my_trades", "amount_to_precision", "price_to_precision", "fetch_balance", "cancel_order")
 
 
 class BinanceSpot(live.Venue):
@@ -87,7 +87,26 @@ class BinanceSpot(live.Venue):
         return float(self._call("amount_to_precision", pair, units))
 
     def place(self, order):
-        self._call("create_order", order.pair, "market", order.side, order.units, None, {"newClientOrderId": order.client_id})
+        params = {"newClientOrderId": order.client_id}
+        if order.kind == "limit":
+            self._call("create_order", order.pair, "limit", order.side, order.units, order.price, {**params, "timeInForce": "GTC"})
+        elif order.kind == "stop":  # a stop-limit sell: triggered at `price`, then a limit order at `limit`
+            self._call("create_order", order.pair, "STOP_LOSS_LIMIT", order.side, order.units, order.limit, {**params, "stopPrice": order.price, "timeInForce": "GTC"})
+        else:
+            self._call("create_order", order.pair, "market", order.side, order.units, None, params)
+
+    def cancel(self, pair, client_id):
+        try:
+            self._call("cancel_order", "", pair, {"origClientOrderId": client_id})
+        except LookupError:
+            pass  # not found: it is already closed
+
+    def quote(self, pair):
+        t = self._call("fetch_ticker", pair)
+        return {"bid": t.get("bid"), "ask": t.get("ask"), "last": t.get("last")}
+
+    def round_price(self, pair, price):
+        return float(self._call("price_to_precision", pair, price))
 
     def find(self, pair, client_id):
         try:

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from backproof.errors import UsageError
 
-Order = namedtuple("Order", "client_id pair side units reduce_only expected_price")
+Order = namedtuple("Order", "client_id pair side units reduce_only expected_price kind price wait limit", defaults=("market", None, 0.0, None))
 Limits = namedtuple("Limits", "stake max_open daily_loss")
 Plan = namedtuple("Plan", "orders skipped")
 
@@ -37,7 +37,18 @@ class Venue:
         raise NotImplementedError
 
     def place(self, order):
-        """Send a market order. Raises Timeout (outcome unknown) or Rejected."""
+        """Send the order: market, limit (`order.price`) or stop (`order.kind == "stop"`: `order.price` is the trigger, `order.limit` the limit price). Raises Timeout (outcome unknown) or Rejected."""
+        raise NotImplementedError
+
+    def cancel(self, pair, client_id):
+        """Cancel an open order. Not an error if it is already closed."""
+        raise NotImplementedError
+
+    def quote(self, pair):
+        """{'bid', 'ask', 'last'}."""
+        raise NotImplementedError
+
+    def round_price(self, pair, price):
         raise NotImplementedError
 
     def open_orders(self):
@@ -130,7 +141,12 @@ class Book:
                 realised.append((r["at"], sold * price - fee - sold * average))
                 units[pair] = have - sold
                 cost[pair] = cost.get(pair, 0.0) - sold * average
-        return units, realised
+        return units, realised, cost
+
+    def average_cost(self, pair):
+        """What the units held cost on average, fees included (the price paid per unit)."""
+        units, _, cost = self._walk()
+        return cost.get(pair, 0.0) / units[pair] if units.get(pair, 0.0) > 1e-12 else None
 
     def positions(self):
         return {p: u for p, u in self._walk()[0].items() if u > 1e-12}
@@ -197,7 +213,7 @@ def plan(strategy, bar, wanted, held, price, limits, lost_today, venue, blocked=
     return Plan(orders, skipped)
 
 
-def execute(venue, orders, journal, stop_file=None, max_slippage=None):
+def execute(venue, orders, journal, stop_file=None, max_slippage=None, sleep=None, clock=None, poll=5.0):
     """Send each order once. Returns {client_id: outcome}: filled, sent, already_there, rejected, unknown (to be checked later), halted.
     A fill more than `max_slippage` (a fraction) away from the expected price halts the rest of the cycle."""
     out, known, halted = {}, journal.seen(), False  # (a slippage above the limit stops the rest of the cycle, exits included)
@@ -234,12 +250,46 @@ def execute(venue, orders, journal, stop_file=None, max_slippage=None):
         except Timeout:
             out[order.client_id] = _settle(venue, order, journal, "checked after a timeout")
             continue
-        out[order.client_id] = _settle(venue, order, journal, "sent")
+        out[order.client_id] = _await(venue, order, journal, stop_file, sleep, clock, poll) if order.kind == "limit" and order.wait > 0 else _settle(venue, order, journal, "sent")
         fill = [r for r in journal.rows() if r.get("client_id") == order.client_id and r.get("outcome") == "fill"]
         if fill and max_slippage is not None and abs(float(fill[-1]["price"]) / order.expected_price - 1) > max_slippage:
             halted = True
             journal.add(client_id=order.client_id, pair=order.pair, outcome="slippage_alert", expected=order.expected_price, price=fill[-1]["price"])
     return out
+
+
+def _await(venue, order, journal, stop_file, sleep, clock, poll):
+    """A limit order: ask until it is filled, or until `order.wait` seconds (or a STOP file); then cancel what is left and keep what was filled."""
+    import time
+    sleep, clock = sleep or time.sleep, clock or time.monotonic
+    end = clock() + order.wait
+    found = None
+    while True:
+        try:
+            found = venue.find(order.pair, order.client_id)
+        except (Timeout, Rejected):
+            found = None
+        if found is not None and found.get("status") in ("closed", "filled", "canceled", "cancelled", "expired", "rejected"):
+            break
+        if clock() >= end or (stop_file is not None and Path(stop_file).exists()):
+            try:
+                venue.cancel(order.pair, order.client_id)
+            except (Timeout, Rejected):
+                pass
+            try:
+                found = venue.find(order.pair, order.client_id) or found
+            except (Timeout, Rejected):
+                pass
+            break
+        sleep(min(poll, max(end - clock(), 0.0)))
+    if found is None:
+        journal.add(client_id=order.client_id, pair=order.pair, side=order.side, units=order.units, expected=order.expected_price, outcome="unknown", why="a limit order that could not be asked about")
+        return "unknown"
+    filled = _record_fill(order, found, journal)
+    got = float(found.get("filled") or 0.0)
+    result = "unfilled" if not filled else ("filled" if got >= order.units * (1 - 1e-9) else "partial")
+    journal.add(client_id=order.client_id, pair=order.pair, outcome=result, status=found.get("status"), why=f"limit order, waited up to {order.wait:g}s")
+    return result
 
 
 def _record_fill(order, found, journal):

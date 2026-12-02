@@ -82,6 +82,15 @@ class FakeBinance:
         self._do("fetch_ticker", symbol)
         return {"last": 50000.0}
 
+    def price_to_precision(self, symbol, price):
+        return f"{price:.2f}"
+
+    def cancel_order(self, id, symbol, params):
+        self._do("cancel_order", id, symbol, params)
+        if params["origClientOrderId"] not in FakeBinance.book:
+            raise OrderNotFound("unknown order")
+        FakeBinance.book[params["origClientOrderId"]]["status"] = "canceled"
+
     def fetch_balance(self):
         self._do("fetch_balance")
         return {"free": {"USDT": 1234.5}, "total": {"USDT": 1300.0}}
@@ -248,3 +257,18 @@ def test_other_exchanges_are_refused_until_their_adapter_is_reviewed(root):
 def test_the_free_balance_is_read_only_for_the_quote_currency_and_nothing_else(root):
     venue = binance_spot.BinanceSpot(root, True, fake_ccxt())
     assert venue.free_quote("BTC/USDT") == 1234.5
+
+
+def test_limit_stop_and_cancel_orders_use_the_documented_calls_and_nothing_else(root):
+    venue = binance_spot.BinanceSpot(root, True, fake_ccxt())
+    FakeBinance.calls.clear()
+    venue.place(live.Order("c1", "BTC/USDT", "buy", 0.5, False, 50000.0, "limit", 49990.0, 60.0))
+    venue.place(live.Order("c2", "BTC/USDT", "sell", 0.5, True, 45000.0, "stop", 45000.0, 0.0, 44550.0))
+    made = [c for c in FakeBinance.calls if c[0] == "create_order"]
+    assert made[0][1][1:4] == ("limit", "buy", 0.5) and made[0][1][4] == 49990.0 and made[0][1][5]["timeInForce"] == "GTC"
+    assert made[1][1][1] == "STOP_LOSS_LIMIT" and made[1][1][4] == 44550.0 and made[1][1][5]["stopPrice"] == 45000.0
+    assert venue.round_price("BTC/USDT", 49990.123) == 49990.12
+    assert venue.quote("BTC/USDT")["last"] == 50000.0
+    venue.cancel("BTC/USDT", "c1")
+    venue.cancel("BTC/USDT", "never-sent")  # already gone: not an error
+    assert [c[0] for c in FakeBinance.calls if c[0] == "cancel_order"] == ["cancel_order", "cancel_order"]

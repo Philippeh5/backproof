@@ -161,6 +161,13 @@ class Control:
                 targets = [t for t in targets if t in held]
                 if not targets:
                     return "nothing to sell there: " + (", ".join(held) or "no open trade")
+                from backproof import orders as order_module
+                for t in targets:
+                    order_module.release_stop(self.venue, self.journal, t)  # its stop order on the exchange goes first
+                held = {p: u for p, u in live.Book(self.journal).positions().items() if p in held}
+                targets = [t for t in targets if t in held]
+                if not targets:
+                    return "its stop order had already sold it"
                 orders = [live.Order(live.client_id("force", p, f"{held[p]:.10f}|{len(self.journal.rows())}", "exit"), p, "sell", live.round_down(self.venue, p, held[p]), True, self.venue.price(p)) for p in targets]
                 out = live.execute(self.venue, orders, self.journal, None, None)
                 return "; ".join(f"sell {o.units:g} {o.pair}: {out[o.client_id]}" for o in orders)

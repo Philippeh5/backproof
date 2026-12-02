@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.0
+- Live order style read from the strategy as in Freqtrade: `order_types` (limit or market entry and exit), `unfilledtimeout`, `entry_pricing` / `exit_pricing` (`price_side`, `price_last_balance`), `stoploss_on_exchange`.
+  Unfilled limit orders are cancelled after the timeout and partial fills are kept; the stop-limit order is cancelled before another exit and found again after a restart (docs/live-trading.md).
+  Tested only against a simulated exchange.
+
 ## 0.19.0
 - `@informative`, `informative_pairs()`, `self.dp`, `merge_informative_pair` (multi-timeframe and cross-pair strategies); live `trade` refreshes those tables too.
 - Freqtrade callbacks `custom_stoploss` (with `use_custom_stoploss`) and `custom_exit` run, with a `trade` object; `enter_tag` / `exit_tag` are kept on each trade (export, report table, JSON); `metadata["pair"]` is filled (docs/freqtrade-strategies.md).

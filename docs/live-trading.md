@@ -57,6 +57,23 @@ own stop orders for protection.
 1. Paper trading (done). 2. The order logic and its failure tests (done, fake exchange). 3. Binance spot adapter (written; sandbox trial by its owner still to do). 4. Telegram notices (done, send-only).
 
 
+## Order style: limit orders, timeouts, stop on the exchange
+Read from the strategy, with Freqtrade's names; without them the bot sends market orders.
+```python
+order_types = {"entry": "limit", "exit": "limit", "stoploss_on_exchange": True, "stoploss_on_exchange_limit_ratio": 0.99}
+unfilledtimeout = {"entry": 10, "exit": 30, "unit": "minutes"}      # defaults; "seconds" also accepted
+entry_pricing = {"price_side": "same", "price_last_balance": 0.0}   # same | other | bid | ask
+exit_pricing = {"price_side": "same", "price_last_balance": 0.0}
+stoploss = -0.10
+```
+- A limit order takes the best bid or ask of the ticker (`same` = the bid to buy and the ask to sell); `price_last_balance` moves it towards the last price. The order book depth is not used.
+- The bot waits for the fill up to the timeout (a STOP file ends the wait), then cancels what is left and **keeps what was filled** (partial fills are real positions). An unfilled entry is not chased;
+  an unfilled exit is sent again by the next cycle.
+- `stoploss_on_exchange`: once an entry is filled a stop-limit sell is placed at the stoploss (limit at the ratio below). Before any other exit it is cancelled (and if it fired meanwhile, that sale is
+  recorded and nothing else is sold). A stop that fired between two cycles is found at the start of the next one. The stop stays at its initial level: no trailing on the exchange. A refused stop is
+  written in the journal and retried each cycle; the bot's own candle-close stop still applies.
+- **Tested against a simulated exchange only.** The exact Binance parameters of `STOP_LOSS_LIMIT` have not been tried on its test network: try it there first.
+
 ## Telegram
 Put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env` (bot from @BotFather). `trade` then sends a message for each order, each difference with the
 exchange, a STOP, and when it stops on an error. It also answers Freqtrade's commands, **from that one chat only** (other chats are ignored):

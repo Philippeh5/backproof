@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from backproof import data, download, ids, live, trades
+from backproof import data, download, ids, live, orders, trades
 from backproof.errors import UsageError
 
 class Lock:
@@ -105,6 +105,11 @@ def cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, stat
     begin = started(state, max(f.index[-1] for f in frames.values()))
     result = trades.run(frames, lambda p: instance(cls, params), rules, begin)
     book = live.Book(journal)
+    probe = instance(cls, params)
+    style = orders.style_of(probe)
+    if style.stop_on_exchange:
+        for hit in orders.sync_stops(venue, journal):
+            say(f"  {hit}: the stop order on the exchange was filled")
     blocked = live.settle_pending(venue, journal)
     prices = {p: venue.price(p) for p in pairs}
     held = {p: u for p, u in book.positions().items() if p not in prices or not live.dust(venue, p, u, prices[p])}  # a few grains left by rounding are not a trade
@@ -122,16 +127,29 @@ def cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, stat
             if p not in held:
                 wanted[p] = 0
     bar = str(max(f.index[-1] for f in frames.values()))
-    planned = live.plan(cls.__name__, bar, wanted, held, prices, limits, book.lost_today(), venue, blocked)
+    if style.stop_on_exchange:  # leaving by another way than the stop: cancel the stop first (it may have been filled meanwhile)
+        for p in [q for q in held if wanted.get(q, 0) <= 0]:
+            if orders.release_stop(venue, journal, p):
+                say(f"  {p}: its stop order was filled while it was being cancelled")
+        held = {p: u for p, u in live.Book(journal).positions().items() if p not in prices or not live.dust(venue, p, u, prices[p])}
+    planned = live.plan(cls.__name__, bar, wanted, held, prices, limits, live.Book(journal).lost_today(), venue, blocked)
     for pair, why in planned.skipped:
         say(f"  not entering {pair}: {why}")
     for p in chased:
         say(f"  {p}: the strategy has been long since an earlier bar and the bot was not: not entering now")
-    outcomes = live.execute(venue, planned.orders, journal, stop, max_slippage)
-    for o in planned.orders:
-        say(f"  {o.side} {o.units:g} {o.pair} at about {o.expected_price:g}: {outcomes[o.client_id]}")
+    sent = [orders.styled(o, venue, style) for o in planned.orders]
+    outcomes = live.execute(venue, sent, journal, stop, max_slippage)
+    for o in sent:
+        say(f"  {o.side} {o.units:g} {o.pair} {'at ' + format(o.price, 'g') if o.kind == 'limit' else 'at about ' + format(o.expected_price, 'g')}: {outcomes[o.client_id]}")
+    if style.stop_on_exchange:  # every position held gets its stop order (a refused one is written down and tried again next cycle)
+        active = {r["pair"] for r in orders.active_stops(journal).values()}
+        for p, units in live.Book(journal).positions().items():
+            if p in pairs and p not in active and not live.dust(venue, p, units, prices[p]):
+                cost = live.Book(journal).average_cost(p)
+                if cost and orders.place_stop(venue, journal, style, p, units, cost, bar) is None:
+                    say(f"  {p}: the stop order was not placed (see the journal)")
     held_after = {p: u for p, u in live.Book(journal).positions().items() if p not in prices or not live.dust(venue, p, u, prices[p])}
     odd = live.reconcile({p: 1 for p in in_replay}, held_after)
     journal.add(client_id=f"cycle-{bar}", outcome="cycle", bar=bar, wanted=wanted, orders=len(planned.orders), skipped=[list(s) for s in planned.skipped])
-    return {"bar": bar, "orders": [o._asdict() for o in planned.orders], "outcomes": outcomes, "skipped": planned.skipped, "held": held_after, "differences": odd,
+    return {"bar": bar, "orders": [o._asdict() for o in sent], "outcomes": outcomes, "skipped": planned.skipped, "held": held_after, "differences": odd,
             "lost_today": live.Book(journal).lost_today()}

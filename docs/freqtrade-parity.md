@@ -19,6 +19,7 @@ in `backproof.json`, so that it is never silently ignored.
 | `plot-dataframe`, `plot-profit`, `webserver` + FreqUI | `web`: charts for every report |
 | `trade` in dry-run mode | `paper`: a strategy run forward on real candles, nothing sent anywhere; trades are the ones `backtest --pairs` gives, and a trade already told is never rewritten |
 | `trade` live, Telegram, REST API | `trade` on Binance spot (test network by default, `--live` for real money), Telegram notices and the commands `/status /balance /profit /count /stopentry /startentry /forceexit /stop /start`; tested against a simulated exchange only ([live-trading.md](live-trading.md)); REST API and futures: not yet |
+| Order types, `unfilledtimeout`, `entry_pricing`, `stoploss_on_exchange` | limit and market orders, timeouts with partial fills, stop-limit on Binance spot, price side and last balance ([live-trading.md](live-trading.md)); no order-book depth, no exchange trailing, no `order_time_in_force` |
 | Strategies and protections | Freqtrade-style strategy files run unchanged ([freqtrade-strategies.md](freqtrade-strategies.md)); protections `StoplossGuard`, `MaxDrawdown`, `CooldownPeriod`, `LowProfitPairs` with `--enable-protections` |
 | FreqAI | `ml`, `ml-cv` (walk-forward and purged cross-validation), and `AdaptiveModel`, a strategy that retrains a model as it goes and works in every mode ([docs/ai.md](ai.md)). Reinforcement learning, feature engineering functions and outlier removal: not yet |
 | `edge`, `strategy-updater`, `convert-db`, `install-ui` | not planned |
