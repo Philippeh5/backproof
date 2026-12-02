@@ -28,7 +28,7 @@ class Provider:
             raise UsageError(f"{self.name} has no {timeframe} candles: it has {', '.join(self.timeframes())}")
 
 
-BUILTIN = ("binance", "coingecko")
+BUILTIN = ("binance", "coingecko", "twelvedata")
 
 
 def get(name, root=None, http=None):
@@ -41,13 +41,17 @@ def get(name, root=None, http=None):
     if name == "coingecko":
         from backproof.providers.coingecko import CoinGecko
         return CoinGecko(root, http)
+    if name == "twelvedata":
+        from backproof.providers.twelvedata import TwelveData
+        return TwelveData(root, http)
     from backproof.providers.exchanges import Ccxt
     return Ccxt(name, root)
 
 
 def names():
     """[(name, what it is)] of every exchange that can be used on this machine."""
-    out = [("binance", "built in, no installation (spot)"), ("coingecko", "built in; paid key needed, no volume (see docs/data.md)")]
+    out = [("binance", "built in, no installation (spot)"), ("coingecko", "built in; paid key needed, no volume (see docs/data.md)"),
+           ("twelvedata", "built in; your own key; stocks, ETFs, indices, forex, crypto (see docs/data.md)")]
     try:
         import ccxt
         out += [(n, "through ccxt") for n in sorted(ccxt.exchanges) if n not in ("binance",)]

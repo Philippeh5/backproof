@@ -9,7 +9,7 @@ terms="${2:-}"
 files() { if [ -d .git ]; then git ls-files --cached --others --exclude-standard; else find . -type f | sed 's|^\./||'; fi | grep -v '^scripts/scan\.sh$'; }
 bad=0
 files | grep '^src/' | tr '\n' '\0' | xargs -0 grep -nIiE 'create_order|new_order|createOrder|placeOrder|/api/v3/order|/fapi/v1/order|private[_-]?key' && bad=1
-files | grep '^src/' | grep -vE '^src/backproof/(env\.py|workspace\.py|providers/(__init__|coingecko|exchanges|binance)\.py)$' | tr '\n' '\0' |
+files | grep '^src/' | grep -vE '^src/backproof/(env\.py|workspace\.py|providers/(__init__|coingecko|twelvedata|exchanges|binance)\.py)$' | tr '\n' '\0' |
   xargs -0 grep -nIiE 'ccxt|api[_-]?key|apikey|secret' && bad=1
 # a key-looking value, or a .env file, anywhere in what would be published
 files | grep -E '(^|/)\.env$|\.pem$|id_rsa' && bad=1

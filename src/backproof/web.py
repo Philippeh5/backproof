@@ -50,7 +50,7 @@ class App:
     def exchanges(self):
         if not hasattr(self, "_exchanges"):
             code, found = self.command("list-exchanges")
-            self._exchanges = [e["exchange"] for e in found if e["exchange"] not in ("coingecko", "...")] if code == 0 and isinstance(found, list) else ["binance"]
+            self._exchanges = [e["exchange"] for e in found if e["exchange"] not in ("coingecko", "twelvedata", "...")] if code == 0 and isinstance(found, list) else ["binance"]
         return self._exchanges
 
     def overview(self):
@@ -98,7 +98,7 @@ class App:
     def download_arguments(self, body):
         """Public candles only: no key is ever used from this page, and the amount is limited."""
         exchange, pairs, frames, days = body.get("exchange"), body.get("pairs"), body.get("timeframes"), body.get("days")
-        if not isinstance(exchange, str) or not re.fullmatch(r"[a-z0-9_]{2,40}", exchange) or exchange == "coingecko":
+        if not isinstance(exchange, str) or not re.fullmatch(r"[a-z0-9_]{2,40}", exchange) or exchange in ("coingecko", "twelvedata"):
             raise UsageError("choose an exchange that gives public candles")
         if not isinstance(pairs, list) or not 0 < len(pairs) <= DOWNLOAD_PAIRS or any(
                 not isinstance(p, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,40}/[A-Za-z0-9._-]{1,40}(:[A-Za-z0-9._-]{1,40})?", p) for p in pairs):

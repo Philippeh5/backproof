@@ -12,14 +12,41 @@ in `backproof.json`, so that it is never silently ignored.
 | `list-exchanges`, `list-markets`, `list-pairs`, `list-timeframes`, `list-data` | the same names |
 | `convert-data`, `convert-trade-data`, `trades-to-ohlcv`, `--dl-trades`, feather/parquet/json/hdf5 formats | not planned for now (CSV only) |
 | `list-strategies`, `new-strategy` | the same names |
-| `backtesting` | `backtest`: one market or several, a strategy decides the exposure of each bar. Open-trades limits, stake, ROI table and trailing stop: planned |
+| `backtesting` | `backtest --pairs ...`: one strategy on several pairs with `--max-open-trades`, `--stake-amount`, `--timeframe`, `--timerange`, `--breakdown`, `--export`, and `stoploss`, `minimal_roi`, `trailing_stop*` on the strategy ([docs/backtesting.md](backtesting.md)). `backtest` on one market or `--symbols` keeps the exposure model |
 | `backtesting-analysis`, `backtesting-show` | partly in `backtest` and `stress` (trades, win rate, profit factor, order of trades, regimes) |
-| `hyperopt` | `optimize`, `walk-forward`, `overfit`: grid search with the later data kept out. Random and Bayesian search, loss functions: planned |
+| `hyperopt`, `hyperopt-list`, `hyperopt-show`, `list-hyperoptloss` | the same names: random then local search of the strategy grid, roi, stoploss and trailing spaces, six losses, `--min-trades`, `--random-state`, `--early-stop`, with a part of the period kept out ([docs/hyperopt.md](hyperopt.md)). One epoch at a time; spaces sell, enter, exit, protection and trades: not yet. `optimize`, `walk-forward` and `overfit` stay for the single-market model |
 | `lookahead-analysis`, `recursive-analysis` | `validate` (causality check, and seven more checks) |
 | `plot-dataframe`, `plot-profit`, `webserver` + FreqUI | `web`: charts for every report |
-| `trade` (dry run, live), Telegram, REST API | planned: simulation first, live only on explicit request |
-| FreqAI | `ml`, `ml-cv` (walk-forward and purged cross-validation): adaptive models inside a strategy are planned |
+| `trade` in dry-run mode | `paper`: a strategy run forward on real candles, nothing sent anywhere; trades are the ones `backtest --pairs` gives, and a trade already told is never rewritten |
+| `trade` live, Telegram, REST API | live: rules and order logic written and tested against a fake exchange, no adapter for a real exchange yet ([live-trading.md](live-trading.md)); Telegram: planned |
+| FreqAI | `ml`, `ml-cv` (walk-forward and purged cross-validation), and `AdaptiveModel`, a strategy that retrains a model as it goes and works in every mode ([docs/ai.md](ai.md)). Reinforcement learning, feature engineering functions and outlier removal: not yet |
 | `edge`, `strategy-updater`, `convert-db`, `install-ui` | not planned |
+
+## Known differences in the multi-pair backtest
+
+The rules are in [backtesting.md](backtesting.md). Where backproof deliberately differs from what you may expect:
+
+- a strategy says long, short or flat with the sign of `on_bar` (there are no `populate_*` functions and no dataframes);
+- inside one bar the stop is tested before the target, and the trailing level uses earlier highs only;
+- no leverage, funding, protections, custom stake or exit callbacks, informative pairs or order book data;
+- the look-ahead check of `backtest --pairs` runs on the first pair only; `validate --pairs` checks every pair;
+- results are not meant to be identical to Freqtrade's: compare trade lists before trusting a number.
+
+## What a comparison with Freqtrade 2026.10 showed
+
+The same strategy and data, 3 pairs of 1-hour Binance candles, 15 January to 1 March 2026, 2 open trades, a stake of 100 and a fee of 0.1%:
+
+- **Entries, exit signals, stop and slots:** 125 of Freqtrade's 128 trades are in backproof's list with the same pair, the same
+  entry time, the same entry price and the same exit time. Their profits differ by at most 0.025 on a stake of 100: Freqtrade
+  rounds amounts and prices to the exchange's precision. Two of the three others are trades Freqtrade force-closes at the end of
+  the period (backproof values them as open). The third is explained by a rule: on 21 January 16:00 Freqtrade's ETH/USDT trade was
+  stopped out inside the bar, and Freqtrade then **entered SOL/USDT at that same bar's open** with the slot the stop had freed
+  (and was stopped out in the same bar). backproof frees the slot for the **next** bar's entries, which is more conservative.
+- **With a target table and a trailing stop:** 172 trades against 196, a profit of -49.9 against -40.8. The difference is the order
+  inside a bar: Freqtrade lets the bar's own high move the trailing stop before its low is tested and applies a target before a
+  trailing stop; backproof uses earlier highs only and tests stops first. Freqtrade found 44 trailing exits where backproof found 22.
+
+Compare trade lists before trusting a number from either program.
 
 backproof adds what Freqtrade does not: the validation battery, the probability of overfitting, deflated Sharpe ratio, the stress
 report, option and volatility tools, pairs and cointegration, portfolios and regimes.

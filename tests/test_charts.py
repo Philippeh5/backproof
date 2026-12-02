@@ -41,7 +41,8 @@ WANTED = {("backtest", "-s", "DipBuyer"): {"candles", "line", "heatmap", "histog
           ("stress", "-s", "DipBuyer"): {"candles", "band", "histogram"}, ("overfit", "-s", "SmaCross"): {"histogram"},
           ("surface",): {"xy", "heatmap"}, ("var",): {"line", "histogram"}, ("hedge", "--scenarios", "500"): {"bars", "histogram"},
           ("cointegration", "DEMO_A", "DEMO_B"): {"line"}, ("portfolio", "DEMO_A", "DEMO_B", "DEMO_C"): {"heatmap", "line"},
-          ("pairs", "DEMO_B", "DEMO_A"): {"line"}, ("ml-cv", "--models", "ridge"): {"bars"}}
+          ("pairs", "DEMO_B", "DEMO_A"): {"line"}, ("ml-cv", "--models", "ridge"): {"bars"}, ("kelly", "--win-rate", "0.6", "--odds", "1"): {"xy"},
+          ("frontier", "DEMO_A", "DEMO_B"): {"xy", "bars"}, ("kalman", "DEMO_A", "DEMO_B"): {"line"}}
 
 
 @pytest.mark.parametrize("command", list(WANTED), ids=lambda c: c[0])

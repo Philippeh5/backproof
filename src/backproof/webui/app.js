@@ -99,7 +99,7 @@ $("#form").addEventListener("submit", async e => {
 /* ---------- a report ---------- */
 const KINDS = { backtest: "Backtest", validate: "Validation", stress: "Stress report", compare: "Comparison", optimize: "Parameter search",
   walkforward: "Walk-forward", overfit: "Overfitting", ml: "ML walk-forward", mlcv: "ML cross-validation", pairs: "Pairs", var: "Value at Risk",
-  regimes: "Regimes", garch: "Volatility", portfolio: "Portfolios", surface: "Volatility surface", cointegration: "Cointegration", hedge: "Hedging" };
+  regimes: "Regimes", kelly: "Kelly criterion", frontier: "Efficient frontier", kalman: "Kalman hedge ratio", paper: "Paper trading", garch: "Volatility", portfolio: "Portfolios", surface: "Volatility surface", cointegration: "Cointegration", hedge: "Hedging" };
 const label = name => { const [kind, ...rest] = name.split("_"); return [KINDS[kind] || kind, rest.join(" ")]; };
 const percent = v => v === null || v === undefined ? "—" : `${v > 0 ? "+" : ""}${(v * 100).toFixed(1)}%`;
 const fixed = v => v === null || v === undefined ? "—" : v.toFixed(2);
@@ -123,6 +123,8 @@ function tiles(d) {
   const m = d.metrics || d.unseen;
   if (!m || m.sharpe === undefined) return null;
   const items = [["Total return", percent(m.return)], ["Per year", percent(m.cagr)], ["Sharpe", fixed(m.sharpe)], ["Max drawdown", percent(m.max_drawdown)], ["Calmar", fixed(m.calmar)]];
+  if (d.closed_trades !== undefined) items.push(["Closed trades", String(d.closed_trades)],
+    ["Win rate", d.win_rate === null ? "—" : `${(d.win_rate * 100).toFixed(0)}%`], ["Profit factor", fixed(d.profit_factor)]);
   if (d.round_trips !== undefined) items.push(["Closed trades", String(d.round_trips)],
     ["Win rate", d.win_rate === null ? "—" : `${(d.win_rate * 100).toFixed(0)}%`], ["Profit factor", fixed(d.profit_factor)]);
   return el("div", { class: "tiles" }, items.map(([k, v]) => el("div", { class: "tile" }, el("span", {}, k), el("b", {}, v))));
@@ -136,6 +138,7 @@ function view(r) {
     parts.push(el("div", { class: `banner ${d.verdict === "rejected" ? "rejected" : ""}` }, el("strong", {}, d.verdict === "rejected" ? "✕ Rejected" : "Not rejected"),
       el("p", {}, d.verdict === "rejected" ? `Failed: ${d.failed.join(", ").replaceAll("_", " ")}.` : "These checks did not break it. That does not show it will make money.")));
   }
+  if (d.valid === false) parts.push(el("div", { class: "banner rejected" }, el("strong", {}, "✕ Invalid"), el("p", {}, d.causality.summary)));
   parts.push(tiles(d));
   if (d.verdict && d.checks) {
     parts.push(el("div", { class: "grid" }, d.checks.map(c => {

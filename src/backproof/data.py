@@ -61,7 +61,9 @@ def load(ws, symbol, start=None, end=None):
     if symbol not in available:  # exact name, also on file systems that ignore case
         wanted = symbol[:-4] if symbol.lower().endswith(".csv") else symbol
         close = [name for name in sorted(available) if name.lower() == wanted.lower()]
-        hint = f"did you mean {close[0]}?" if close else f"`backproof download-data {wanted.upper()}` or put {wanted}.csv in {ws.data}"
+        base, _, frame = wanted.rpartition("-")
+        get = f"`backproof download-data {base.upper()} --timeframes {frame}`" if base and frame in ids.SECONDS else f"`backproof download-data {wanted.upper()}`"
+        hint = f"did you mean {close[0]}?" if close else f"{get} or put {wanted}.csv in {ws.data}"
         raise UsageError(f"no data for {symbol}: {hint}")
     try:
         df = pd.read_csv(path, parse_dates=["date"], index_col="date")

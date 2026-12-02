@@ -63,6 +63,8 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
     `detail`: finer bars of the same market, used only to replay stops and targets inside each bar.
     `take_first`: when a bar reaches both, assume the target came first (only used to measure how much the order matters).
     """
+    from backproof import trades as pairs_mode
+    pairs_mode.refuse_pairs_only(strategy)
     strategy.prepare(prices.copy())
     units, target, pending, trades, paid = 0.0, 0.0, None, 0, 0.0
     start = None if trade_from is None else pd.Timestamp(trade_from)

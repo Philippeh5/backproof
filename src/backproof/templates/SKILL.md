@@ -17,6 +17,11 @@ Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says whic
 | Write a strategy | `backproof new-strategy MyIdea`, then edit `strategies/myidea.py` |
 | Data | `backproof download-data --exchange kraken --pairs BTC/USD --timeframes 1h --days 90` (`list-exchanges`, `list-pairs`), or drop a CSV (date,open,high,low,close,volume) in `data/`; `BTCUSDT` still means Binance spot |
 | Backtest, compare | `backproof backtest -s MyIdea --param lookback=30`, `backproof compare -s A B` |
+| Several pairs | `backtest -s X --pairs A/B C/D --timeframe 1h --max-open-trades 2 --stake-amount 100` (check it with `validate -s X --pairs ...`; see docs/backtesting.md) |
+| Search settings and exits | `backproof hyperopt -s X --pairs A/B C/D --epochs 200` (a part of the period is kept out; read the unseen column) |
+| A strategy that retrains a model | `-s AdaptiveModel` (docs/ai.md); it works in `backtest`, `validate`, `--pairs`, `hyperopt`, `paper` |
+| Position size, trees, frontier, Kalman | `kelly`, `tree`, `frontier`, `kalman` |
+| Run forward without orders | `backproof paper -s X --pairs A/B --stake-amount 100 --since 20261201` (never sends an order; live trading does not exist) |
 | **Check a result** | `backproof validate -s MyIdea` |
 | How fragile it is | `backproof stress -s MyIdea` (nearby settings, order of trades, regimes; no verdict) |
 | Search parameters | `backproof optimize -s MyIdea`, `backproof walk-forward -s MyIdea` |

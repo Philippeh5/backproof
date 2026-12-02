@@ -8,6 +8,7 @@ import math
 import re
 import sys
 
+from backproof import ids
 from backproof.workspace import UsageError
 
 
@@ -19,6 +20,14 @@ class Strategy:
     multi = False  # True for backproof.multi.MultiStrategy
     stop_loss = None  # e.g. 0.05: leave when the price moves 5% against the entry
     take_profit = None  # e.g. 0.02: leave when it moves 2% in favour
+    # Applied only by the multi-pair backtest (`backtest --pairs`): the other commands refuse a strategy that sets them.
+    timeframe = None  # bar length of the strategy, for example "1h"
+    stoploss = None  # negative: -0.10 leaves when the price moves 10% against the entry
+    minimal_roi = None  # {"0": 0.10, "60": 0.05}: after that many minutes, leave when the profit reaches the value
+    trailing_stop = False
+    trailing_stop_positive = None
+    trailing_stop_positive_offset = 0.0
+    trailing_only_offset_is_reached = False
 
     def __init__(self, **overrides):
         unknown = set(overrides) - set(self.params)
@@ -26,10 +35,35 @@ class Strategy:
             raise UsageError(f"{type(self).__name__} has no parameter {', '.join(sorted(unknown))}; it has: {', '.join(self.params) or 'none'}")
         self.p = {**self.params, **overrides}
         self.setup()
+        self.check_exit_attributes()
         for name in ("stop_loss", "take_profit"):
             level = getattr(self, name)
             if level is not None and not (math.isfinite(level) and level >= 0):
                 raise ValueError(f"{name} is a fraction of the entry price such as 0.05, or None; got {level}")
+
+    def check_exit_attributes(self):
+        sl = self.stoploss
+        if sl is not None and not (isinstance(sl, (int, float)) and math.isfinite(sl) and -1 < sl < 0):
+            raise ValueError(f"stoploss is negative, between -1 and 0 (-0.10 is ten percent); got {sl!r}")
+        if sl is not None and self.stop_loss:
+            raise ValueError("set stoploss (negative) or stop_loss (positive), not both")
+        roi = self.minimal_roi
+        if roi is not None:
+            if not isinstance(roi, dict) or not roi or any(not str(k).isdigit() or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0
+                                                           for k, v in roi.items()):
+                raise ValueError('minimal_roi is {"minutes": profit}, for example {"0": 0.10, "60": 0.05}, with profits of 0 or more')
+            if self.take_profit:
+                raise ValueError("set minimal_roi or take_profit, not both")
+        if self.trailing_stop and sl is None:
+            raise ValueError("trailing_stop needs a stoploss: it is the distance the stop trails at")
+        for name in ("trailing_stop_positive", "trailing_stop_positive_offset"):
+            value = getattr(self, name)
+            if value is not None and not (isinstance(value, (int, float)) and math.isfinite(value) and value >= 0):
+                raise ValueError(f"{name} is 0 or more")
+        if (self.trailing_stop_positive is not None or self.trailing_only_offset_is_reached) and not self.trailing_stop:
+            raise ValueError("trailing_stop_positive and trailing_only_offset_is_reached need trailing_stop = True")
+        if self.timeframe is not None and self.timeframe not in ids.SECONDS:
+            raise ValueError(f"timeframe is one of {', '.join(ids.SECONDS)}")
 
     def setup(self):
         """Create the state of a fresh run (windows, counters)."""

@@ -93,6 +93,35 @@ Pairs, bar lengths, a period or a pattern such as `".*/USDT"`, for Binance and a
 files are never shortened, and no key is needed for public candles. See [docs/data.md](docs/data.md) and, for how this relates to
 Freqtrade, [docs/freqtrade-parity.md](docs/freqtrade-parity.md).
 
+## Several pairs, like Freqtrade
+
+```bash
+backproof backtest -s SmaCross --pairs BTC/USDT ETH/USDT SOL/USDT --timeframe 1d --max-open-trades 2 --stake-amount 1000 --timerange 20220101-
+```
+
+One strategy on several pairs with a limit of open trades and a stake per trade; a strategy may set `stoploss`, `minimal_roi` and
+`trailing_stop`. The rules, bar by bar, are in [docs/backtesting.md](docs/backtesting.md). `backproof validate -s SmaCross --pairs ...` runs the same eight checks on the whole account.
+
+```bash
+backproof hyperopt -s SmaCross --pairs BTC/USDT ETH/USDT SOL/USDT --epochs 200 --spaces buy roi stoploss
+```
+
+`hyperopt` searches the settings and the exits (targets, stop, trailing stop) of a strategy on those pairs, keeps the later part of
+the period out of the search, and tells how many candidates were tried: [docs/hyperopt.md](docs/hyperopt.md).
+
+## More tools
+
+```bash
+backproof kelly --win-rate 0.55 --odds 1.2             # fraction of the account to risk, for a bet, a strategy (-s) or an asset
+backproof tree --spot 100 --strike 110 --days 365 --vol 0.2 --rate 0.05 --type put --style american
+backproof frontier BTCUSDT ETHUSDT SOLUSDT             # minimum-variance and maximum-Sharpe portfolios, in hindsight
+backproof kalman ETHUSDT BTCUSDT                       # a hedge ratio that moves slowly
+backproof paper -s SmaCross --pairs BTC/USDT ETH/USDT --timeframe 1h --stake-amount 100 --since 20261201
+```
+
+`paper` runs a strategy forward on real candles and sends no order anywhere: [docs/live-trading.md](docs/live-trading.md) says how live
+trading will have to behave before it exists.
+
 ## How fragile is it?
 
 ```bash
@@ -222,10 +251,11 @@ address: `backproof web --allow-host machine.example.net:8445`. Never expose it 
 
 | Area | Commands |
 |---|---|
-| Set up | `init`, `show-config`, `new-strategy`, `list-strategies` |
-| Data | `download-data`, `download-options`, `list-data`, or drop your own CSV in `data/` |
-| Research | `backtest`, `compare`, `validate`, `stress`, `optimize`, `walk-forward`, `overfit`, `ml`, `ml-cv` |
-| Quant tools | `price` (Black-Scholes, Monte Carlo, Greeks), `iv`, `surface`, `hedge`, `garch`, `pairs`, `cointegration`, `portfolio`, `var`, `regimes` |
+| Set up | `init`, `show-config`, `new-config`, `new-strategy`, `list-strategies` |
+| Data | `download-data`, `download-options`, `list-data`, `list-exchanges`, `list-markets`, `list-pairs`, `list-timeframes`, or drop your own CSV in `data/` |
+| Research | `backtest` (one market, several markets, or `--pairs`), `compare`, `validate`, `stress`, `optimize`, `walk-forward`, `overfit`, `hyperopt`, `hyperopt-list`, `hyperopt-show`, `list-hyperoptloss`, `ml`, `ml-cv` |
+| Forward test | `paper` (no order is ever sent) |
+| Quant tools | `price` (Black-Scholes, Monte Carlo, Greeks), `tree`, `iv`, `surface`, `hedge`, `garch`, `pairs`, `cointegration`, `kalman`, `portfolio`, `frontier`, `kelly`, `var`, `regimes` |
 | Interfaces | `web`, and `skill`, which prints instructions for AI agents |
 
 Every command accepts `--json`. Exit codes: `0` done, `1` strategy rejected, `2` something to fix in the call, `3` unexpected

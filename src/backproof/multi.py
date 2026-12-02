@@ -42,6 +42,8 @@ def align(frames):
 
 
 def run(frames, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=None):
+    from backproof import trades as pairs_mode
+    pairs_mode.refuse_pairs_only(strategy)
     if strategy.stop_loss or strategy.take_profit:
         raise UsageError("stop_loss and take_profit are not supported on several markets")
     symbols = list(frames)

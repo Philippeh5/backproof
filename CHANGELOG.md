@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.14.0
+- `validate --pairs ...`: the eight checks of `validate` on the multi-pair account (docs/backtesting.md).
+- `twelvedata` provider (stocks, ETFs, indices, forex, crypto) with your own key in `.env`; the web page never uses a source that needs a key.
+- `AdaptiveModel` (`strategies/ai.py`, library `backproof.ai`): a strategy that retrains a model every few bars on a rolling window of
+  labels already known; works in every mode (docs/ai.md).
+- `kelly` (a bet, a strategy or an asset), `tree` (binomial tree, European and American), `frontier` (minimum variance, maximum Sharpe and
+  the efficient frontier, in hindsight), `kalman` (a slowly moving hedge ratio): each checked against a formula.
+- `paper`: a strategy run forward on real candles, nothing sent anywhere; it replays the stored candles each cycle, so a restart cannot
+  change the story and a trade already told is never rewritten.
+- `docs/live-trading.md` and the order logic of live trading (`live.py`) tested against a fake exchange that fails on purpose. There is no
+  adapter for a real exchange and no command that places an order.
+
+## 0.13.0
+- `hyperopt`, `hyperopt-list`, `hyperopt-show`, `list-hyperoptloss`: search the grid, roi, stoploss and trailing settings of a
+  strategy on several pairs; seeded, with a part of the period kept out and the number of candidates tried shown (docs/hyperopt.md).
+- `backtest --pairs ... --set stoploss=-0.1 --set minimal_roi='{"0": 0.05}'` sets exit settings from the command line.
+
+## 0.12.0
+- `backtest --pairs ...`: one strategy on several pairs with `--max-open-trades`, `--stake-amount`, `--timeframe`, `--timerange`, `--breakdown`
+  and `--export trades`; the strategy may set `stoploss`, `minimal_roi`, `trailing_stop`, `trailing_stop_positive`,
+  `trailing_stop_positive_offset`, `trailing_only_offset_is_reached` and `timeframe`. Rules in docs/backtesting.md.
+- Settings `timeframe`, `max_open_trades` and `stake_amount` in `backproof.json`.
+- **Newly refused:** a strategy that sets the exit attributes above is refused by every other command (they would not apply them);
+  `stoploss`, `minimal_roi`, `trailing_stop*` in `backproof.json` and `dry_run_wallet` are refused with a message saying where they go.
+- Not covered by `validate`: the report says so, and runs the look-ahead check on the first pair.
+
 ## 0.11.0
 - `download-data` rewritten around exchanges: any exchange of the ccxt library (`pip install 'backproof[exchanges]'`) besides the
   built-in Binance spot source and CoinGecko (your own paid key), several pairs and bar lengths at once, patterns such as `.*/USDT`,

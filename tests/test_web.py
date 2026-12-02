@@ -125,6 +125,7 @@ def test_the_download_form_builds_a_safe_command(ws, body):
 
 @pytest.mark.parametrize("body", [
     {"command": "download-data", "exchange": "coingecko", "pairs": ["bitcoin/usd"], "timeframes": ["1d"], "days": 30},
+    {"command": "download-data", "exchange": "twelvedata", "pairs": ["AAPL/STOCK"], "timeframes": ["1d"], "days": 30},
     {"command": "download-data", "exchange": "binance", "pairs": [".*/USDT"], "timeframes": ["1d"], "days": 30},
     {"command": "download-data", "exchange": "binance", "pairs": ["BTC/USDT --erase"], "timeframes": ["1d"], "days": 30},
     {"command": "download-data", "exchange": "binance", "pairs": ["A/B"] * 21, "timeframes": ["1d"], "days": 30},

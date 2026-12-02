@@ -18,6 +18,9 @@ DEFAULTS = {
     "periods_per_year": "auto",
     "exchange": {"name": "binance", "pair_whitelist": [], "pair_blacklist": []},
     "timeframes": ["1d"],
+    "timeframe": "1d",
+    "max_open_trades": 3,
+    "stake_amount": "unlimited",
     "seed": 0,
     "validate": {"split": 0.7, "random_runs": 300, "perturbations": 200, "noise": 0.25, "cut_points": 8,
                  "max_p_value": 0.05, "blocks": 12, "max_overfit_probability": 0.5, "max_unseen_loss": 0.2, "min_positive_perturbations": 0.8, "min_deflated_sharpe": 0.95},
@@ -34,9 +37,18 @@ def _number(low, high, text, low_ok=True, high_ok=True, whole=False):
 
 _SHARE = _number(0, 1, "a number from 0 to 1")
 LATER = "Freqtrade setting that backproof does not run yet; it is refused so that it is not silently ignored."
-FREQTRADE = {k: LATER for k in ("stake_amount", "max_open_trades", "stoploss", "minimal_roi", "trailing_stop", "dry_run", "db_url", "telegram",
-                                "api_server", "trading_mode", "margin_mode", "stake_currency", "unfilledtimeout", "entry_pricing", "exit_pricing",
-                                "pairlists", "protections", "freqai", "dry_run_wallet", "strategy", "timeframe")}
+FREQTRADE = {k: LATER for k in ("trading_mode", "margin_mode", "unfilledtimeout", "entry_pricing", "exit_pricing", "pairlists", "protections",
+                                "freqai", "strategy", "telegram", "api_server", "dry_run", "db_url", "initial_state", "force_entry_enable")}
+FREQTRADE.update({
+    "stoploss": "Set it on the strategy class (`stoploss = -0.10`): see docs/backtesting.md.",
+    "minimal_roi": "Set it on the strategy class (`minimal_roi = {\"0\": 0.10}`): see docs/backtesting.md.",
+    "trailing_stop": "Set it on the strategy class: see docs/backtesting.md.",
+    "trailing_stop_positive": "Set it on the strategy class: see docs/backtesting.md.",
+    "trailing_stop_positive_offset": "Set it on the strategy class: see docs/backtesting.md.",
+    "trailing_only_offset_is_reached": "Set it on the strategy class: see docs/backtesting.md.",
+    "dry_run_wallet": "The starting balance is the `cash` setting.",
+    "stake_currency": "The quote currency comes from the pairs (BTC/USDT).",
+})
 
 
 def _pairs(v):
@@ -47,6 +59,10 @@ RULES = {
     "exchange.name": (lambda v: isinstance(v, str) and bool(ids.EXCHANGE.fullmatch(v)), "an exchange name such as binance or kraken"),
     "exchange.pair_whitelist": (_pairs, "a list of pairs such as BTC/USDT, or patterns such as .*/USDT"),
     "exchange.pair_blacklist": (_pairs, "a list of pairs or patterns"),
+    "timeframe": (lambda v: v in ids.SECONDS, f"a bar length among {', '.join(ids.SECONDS)}"),
+    "max_open_trades": (lambda v: type(v) is int and 1 <= v <= 1000, "a whole number from 1 to 1000"),
+    "stake_amount": (lambda v: v == "unlimited" or (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0),
+                     '"unlimited" or a positive amount'),
     "timeframes": (lambda v: isinstance(v, list) and bool(v) and all(t in ids.SECONDS for t in v), f"a list of bar lengths among {', '.join(ids.SECONDS)}"),
     "symbol": (lambda v: isinstance(v, str) and bool(v), "the name of a data file"),
     "cash": _number(0, 1e15, "a positive amount", low_ok=False),
@@ -114,6 +130,7 @@ class Workspace:
 ENV_EXAMPLE = """# Copy this file to .env and fill in what you use. The .env file is ignored by git; never share it.
 # Public candles from exchanges need no key. These are for sources that sell access to their data:
 # COINGECKO_API_KEY=
+# TWELVEDATA_API_KEY=
 """
 
 
@@ -127,7 +144,7 @@ def create(root):
     created = []
     for sub in ("strategies", "data", "results"):
         (root / sub).mkdir(parents=True, exist_ok=True)
-    wanted = [(packaged("templates") / name, root / "strategies" / name) for name in ("examples.py", "cheater.py", "portfolios.py")]
+    wanted = [(packaged("templates") / name, root / "strategies" / name) for name in ("examples.py", "cheater.py", "portfolios.py", "ai.py")]
     for source, target in wanted:
         if not target.exists():
             with resources.as_file(source) as path:

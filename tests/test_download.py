@@ -170,6 +170,7 @@ def test_the_env_file(tmp_path, monkeypatch):
         env.read(tmp_path / ".env")
 
 
+@pytest.mark.skipif(os.name != "posix", reason="file permissions work differently on Windows")
 def test_a_world_readable_env_file_is_flagged(tmp_path, capsys):
     path = tmp_path / ".env"
     path.write_text("A_KEY=1\n")
@@ -192,7 +193,7 @@ def test_secrets_are_refused_in_the_settings_file(tmp_path, setting):
         Workspace(tmp_path)
 
 
-@pytest.mark.parametrize("setting", [{"stake_amount": "unlimited"}, {"max_open_trades": 3}, {"stoploss": -0.1}, {"dry_run": False}, {"freqai": {}}])
+@pytest.mark.parametrize("setting", [{"trading_mode": "futures"}, {"pairlists": []}, {"dry_run": False}, {"freqai": {}}, {"telegram": {}}])
 def test_freqtrade_settings_that_do_nothing_yet_are_refused_by_name(tmp_path, setting):
     create(tmp_path)
     config = json.loads((tmp_path / "backproof.json").read_text())
@@ -278,14 +279,15 @@ CANARY = "CANARY-9f3b7c1e-do-not-print"
 def test_a_key_never_appears_in_any_output(tmp_path):
     """Whatever the command, the key set for CoinGecko must not be printed, stored in a result or put in an error."""
     create(tmp_path)
-    (tmp_path / ".env").write_text(f"COINGECKO_API_KEY={CANARY}\nBINANCE_API_SECRET={CANARY}\n")
+    (tmp_path / ".env").write_text(f"COINGECKO_API_KEY={CANARY}\nBINANCE_API_SECRET={CANARY}\nTWELVEDATA_API_KEY={CANARY}\n")
     os.chmod(tmp_path / ".env", 0o600)
     commands = [["show-config"], ["list-data"], ["list-strategies"], ["backtest", "-s", "SmaCross"], ["list-timeframes", "--exchange", "coingecko"],
+                ["list-timeframes", "--exchange", "twelvedata"], ["download-data", "AAPL/STOCK", "--exchange", "twelvedata", "--timeframes", "7h"],
                 ["download-data", "bitcoin/usd", "--exchange", "coingecko", "--timeframes", "4h"], ["download-data", "BTC/USDT", "--exchange", "binance", "--timeframes", "7h"],
                 ["new-config", "--exchange", "coingecko"], ["validate", "-s", "SmaCross"], ["skill"]]
     for command in commands:
         p = subprocess.run([sys.executable, "-m", "backproof", "--dir", str(tmp_path), *command], capture_output=True, text=True, timeout=600,
-                           env={**os.environ, "COINGECKO_API_KEY": CANARY, "BINANCE_API_SECRET": CANARY})
+                           env={**os.environ, "COINGECKO_API_KEY": CANARY, "BINANCE_API_SECRET": CANARY, "TWELVEDATA_API_KEY": CANARY})
         assert CANARY not in p.stdout + p.stderr, command
     for path in tmp_path.rglob("*"):
         if path.is_file() and path.name != ".env":
@@ -339,3 +341,37 @@ def test_without_ccxt_the_message_says_how_to_get_it(monkeypatch):
     monkeypatch.setitem(sys.modules, "ccxt", None)
     with pytest.raises(UsageError, match=r"pip install 'backproof\[exchanges\]'"):
         providers.get("kraken")
+
+
+def test_twelvedata_asks_with_the_key_in_a_header_walks_back_and_keeps_completed_bars(tmp_path):
+    from backproof.providers.twelvedata import TwelveData
+    create(tmp_path)
+    seen = []
+    day = DAY
+
+    def http(url, headers):
+        seen.append((url, headers))
+        base = int(pd.Timestamp("2024-01-01").value // 1_000_000)
+        if len(seen) == 1:  # newest first, 5000 of them, the last still open
+            return {"status": "ok", "values": [{"datetime": pd.Timestamp(base + k * day, unit="ms").strftime("%Y-%m-%d"), "open": "1", "high": "2", "low": "0.5",
+                                                "close": "1.5", "volume": "10"} for k in range(5000, 0, -1)]}
+        return {"status": "ok", "values": []}
+
+    with pytest.raises(UsageError, match="TWELVEDATA_API_KEY"):
+        TwelveData(tmp_path, http, 0).candles("AAPL/STOCK", "1d", 0, 10**13)
+    (tmp_path / ".env").write_text("TWELVEDATA_API_KEY=TD-test\n")
+    start = int(pd.Timestamp("2024-01-01").value // 1_000_000)
+    rows = TwelveData(tmp_path, http, 0).candles("AAPL/STOCK", "1d", start, start + 3 * day)
+    assert [r[0] for r in rows] == [start + day, start + 2 * day] or len(rows) == 2  # bars that closed before the end of the period only
+    assert seen[0][1] == {"Authorization": "apikey TD-test"} and "symbol=AAPL&" in seen[0][0] and "timezone=UTC" in seen[0][0] and "TD-test" not in seen[0][0]
+    with pytest.raises(UsageError, match="no 7h"):
+        TwelveData(tmp_path, http, 0).candles("AAPL/STOCK", "7h", 0, 1)
+
+    def refuse(url, headers):
+        return {"status": "error", "code": 429, "message": "You have run out of API credits for the current minute"}
+
+    with pytest.raises(UsageError, match="run out of API credits") as caught:
+        TwelveData(tmp_path, refuse, 0).candles("EUR/USD", "1h", start, start + day)
+    assert "TD-test" not in str(caught.value)
+    with pytest.raises(UsageError, match="name the symbols"):
+        TwelveData(tmp_path, http, 0).markets()

@@ -23,6 +23,7 @@ backproof download-data --days 30
 |---|---|
 | `binance` | Built in, nothing to install: spot candles from Binance's public market data servers. |
 | any other name | About a hundred exchanges through the [ccxt](https://github.com/ccxt/ccxt) library (MIT licence): `pip install 'backproof[exchanges]'`. `binanceusdm` is Binance's USDT-settled perpetual futures. Some exchanges refuse some countries. |
+| `twelvedata` | Needs **your own key** (`TWELVEDATA_API_KEY=...` in `.env`; a free plan exists, with limits of its own). Stocks, ETFs and indices (`AAPL/STOCK`), forex (`EUR/USD`) and crypto (`BTC/USD`), bars from 1 minute to 1 week. Daily bars carry the date of the exchange's day, shorter ones are UTC. backproof waits between calls and reports the service's own message when it refuses. No list of markets: name the symbols. |
 | `coingecko` | Needs **your own paid key** (Analyst plan or above): `COINGECKO_API_KEY=...` in the `.env` file. Daily and hourly candles through its `ohlc/range` endpoint, a pair is written `bitcoin/usd`. It sends **no volume** (the column is 0). The free key only gives candles of unusable lengths (down to four days), so it is refused. |
 
 Every source gives completed candles only, refuses a bar length it does not have, and never changes the length of a candle.
