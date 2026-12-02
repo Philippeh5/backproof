@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.0
+- `backproof form backtest|hyperopt|trade|ai`: the same fields for the four modes, asked as questions in the terminal (`--print`, `--all`, `--no-ask`);
+  the command is printed so it can be typed directly next time. A value follows what you typed, then the strategy, then `backproof.json` (docs/forms.md).
+- The web page has a "Strategy form" with the same fields: run backtest, hyperopt and ai from it; `trade` only shows the command to paste (never started from the page, never `--live`).
+- `form-spec` prints the fields and their defaults as JSON.
+
 ## 0.15.0
 - `trade`: live trading on Binance spot (ccxt), **test network by default**; real money with `--live`. Same settings as Freqtrade (`--stake-amount` an amount or `unlimited`, `--max-open-trades`,
   exits, defaults from `backproof.json`); optional `--daily-loss-limit` and `--max-slippage`; a `STOP` file halts it.

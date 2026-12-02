@@ -1313,3 +1313,33 @@ def run_hedge(a, ws):
     out["plot"] = charts.picture(ws, "hedge", graphs)
     out["report"] = report.save(ws, "hedge", out, text, graphs)
     return out, text, 0
+
+
+def form_spec(a, ws):
+    from backproof import forms
+    out = forms.spec(ws, a.mode, a.strategy)
+    return out, json.dumps(out, default=str, indent=1), 0
+
+
+def run_form(a, ws):
+    """`backproof form MODE ...`: the command of MODE written from what is typed here, answers to questions, then the strategy and backproof.json."""
+    import shlex
+    from backproof import cli, forms
+    rest = list(a.rest)
+    flags = {w for w in rest if w in ("--print", "--all", "--no-ask")}
+    rest = [w for w in rest if w not in flags]
+    command = "backtest" if a.mode == "ai" else a.mode
+    if a.mode == "ai" and "-s" not in rest and "--strategy" not in rest:
+        rest = ["-s", "AdaptiveModel", *rest]
+    if "-s" not in rest and "--strategy" not in rest and not (sys.stdin.isatty() and "--no-ask" not in flags):
+        raise UsageError("name the strategy: backproof form " + a.mode + " -s NAME")
+    extra = []
+    if sys.stdin.isatty() and "--no-ask" not in flags and "--print" not in flags or ("--all" in flags and sys.stdin.isatty()):
+        extra = forms.ask(ws, a.mode, rest, every="--all" in flags)
+    words = [*rest, *extra]
+    line = shlex.join(["backproof", command, *words])
+    if "--print" in flags:
+        return {"command": line}, line, 0
+    print(line, flush=True)
+    code = cli.main([command, "--dir", str(ws.root), *words])
+    return {"command": line, "exit": code}, "", code

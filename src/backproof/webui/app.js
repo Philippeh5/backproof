@@ -96,6 +96,52 @@ $("#form").addEventListener("submit", async e => {
   try { $("#error").textContent = ""; const job = await api("/api/run", body); watched = job.id; poll(); } catch (err) { $("#error").textContent = err.message; }
 });
 
+/* ---------- the strategy form: backtest, hyperopt, ai (run here) and trade (a command to paste) ---------- */
+const MODES = [["backtest", "Backtest (pairs)"], ["hyperopt", "Hyperopt"], ["ai", "AI model"], ["trade", "Trade (command only)"]];
+async function buildSform(keep = {}) {
+  const mode = keep.mode || "backtest";
+  const names = overview.strategies.filter(s => !s.multi).map(s => [s.name, s.name]);
+  const strat = mode === "ai" ? "AdaptiveModel" : (names.some(n => n[0] === keep.strategy) ? keep.strategy : (names[0] || [""])[0]);
+  const spec = await api(`/api/form?mode=${mode}&strategy=${encodeURIComponent(strat)}`);
+  const input = (id, label, def, source) => el("label", {}, label, el("input", { type: "text", id, placeholder: def === null || def === undefined ? "" : `${Array.isArray(def) ? def.join(" ") : def}${source ? ` (${source})` : ""}` }));
+  const parts = [field("Mode", "sf-mode", MODES, false, [mode])];
+  if (mode !== "ai") parts.push(field("Strategy", "sf-strategy", names, false, [strat]));
+  for (const f of spec.fields) {
+    if (f.kind === "bool") { if (f.name !== "live") parts.push(el("label", {}, el("span", {}, el("input", { type: "checkbox", id: "sf-" + f.name }), ` ${f.label}`))); continue; }
+    parts.push(input("sf-" + f.name, f.label, f.default, f.source));
+  }
+  const more = el("details", {}, el("summary", {}, "Exits and parameters of the strategy"));
+  for (const e of spec.exits) more.append(input("sf-exit-" + e.name, e.name, e.default, e.source));
+  for (const p of spec.params) more.append(input("sf-param-" + p.name, p.name, p.default, p.source));
+  parts.push(more);
+  if (mode === "trade") parts.push(el("button", { class: "main", type: "submit", "data-do": "command" }, "Show the command"));
+  else parts.push(el("button", { class: "main", type: "submit", "data-do": "run" }, "Run"), el("button", { type: "submit", "data-do": "command" }, "Show the command"));
+  $("#sform").replaceChildren(...parts);
+  const again = () => buildSform({ mode: $("#sf-mode").value, strategy: $("#sf-strategy") ? $("#sf-strategy").value : undefined }).catch(e => { $("#sform-error").textContent = e.message; });
+  $("#sf-mode").addEventListener("change", again);
+  if ($("#sf-strategy")) $("#sf-strategy").addEventListener("change", again);
+  $("#sform").dataset.fields = JSON.stringify(spec.fields.filter(f => f.kind !== "bool" || f.name !== "live").map(f => [f.name, f.kind]));
+  $("#sform").dataset.exits = JSON.stringify(spec.exits.map(e => e.name));
+  $("#sform").dataset.params = JSON.stringify(spec.params.map(p => [p.name, p.kind]));
+}
+$("#sform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const values = {}, get = id => $("#" + id) ? $("#" + id).value.trim() : "";
+  for (const [name, kind] of JSON.parse($("#sform").dataset.fields)) {
+    if (kind === "bool") { if ($("#sf-" + name) && $("#sf-" + name).checked) values[name] = true; continue; }
+    if (get("sf-" + name)) values[name] = get("sf-" + name);
+  }
+  for (const name of JSON.parse($("#sform").dataset.exits)) if (get("sf-exit-" + name)) values["exit." + name] = get("sf-exit-" + name);
+  for (const [name, kind] of JSON.parse($("#sform").dataset.params)) if (get("sf-param-" + name)) values["param." + name] = kind === "bool" ? get("sf-param-" + name).toLowerCase() === "true" : kind === "text" ? get("sf-param-" + name) : Number(get("sf-param-" + name));
+  const body = { mode: get("sf-mode"), strategy: get("sf-strategy") || undefined, values };
+  const go = e.submitter && e.submitter.dataset.do === "run";
+  try {
+    $("#sform-error").textContent = "";
+    if (go) { const job = await api("/api/run", { ...body, command: "form" }); watched = job.id; $("#sform-command").hidden = true; poll(); }
+    else { const made = await api("/api/form-command", body); $("#sform-command").textContent = made.command; $("#sform-command").hidden = false; }
+  } catch (err) { $("#sform-error").textContent = err.message; }
+});
+
 /* ---------- a report ---------- */
 const KINDS = { backtest: "Backtest", validate: "Validation", stress: "Stress report", compare: "Comparison", optimize: "Parameter search",
   walkforward: "Walk-forward", overfit: "Overfitting", ml: "ML walk-forward", mlcv: "ML cross-validation", pairs: "Pairs", var: "Value at Risk",
@@ -213,6 +259,7 @@ async function poll() {
   await refresh();
   buildForm();
   buildDownload();
+  buildSform().catch(e => { $("#sform-error").textContent = e.message; });
   if (overview.reports.length) await show(overview.reports[0], false);
   await poll();
 })().catch(e => { $("#error").textContent = e.message; });

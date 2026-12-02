@@ -16,6 +16,8 @@
 <div class="layout">
   <aside>
     <section class="card"><h2>Run</h2><form id="form"><p class="soft">Loading your strategies…</p></form><p id="error" class="bad" role="alert"></p></section>
+    <section class="card"><h2>Strategy form</h2><form id="sform"></form><p id="sform-error" class="bad" role="alert"></p><pre id="sform-command" class="soft" hidden></pre>
+      <p class="soft">Empty fields follow the strategy, then backproof.json. Trade is never started here: it gives you the command to paste in your terminal.</p></section>
     <section class="card"><h2>Download data</h2><form id="download"></form><p id="download-error" class="bad" role="alert"></p>
       <p class="soft">Public candles only, no key: up to 20 pairs, 3 bar lengths and 10 years per request.</p></section>
     <section id="runs" hidden><h2>Runs</h2><div id="jobs" class="stack"></div></section>

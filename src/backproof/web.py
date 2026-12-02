@@ -14,7 +14,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from backproof import data, ml
+from backproof import data, forms, ml
 from backproof.workspace import UsageError, packaged
 
 DOWNLOAD_PAIRS, DOWNLOAD_BARS, DOWNLOAD_DAYS = 20, ("1m", "5m", "15m", "30m", "1h", "4h", "1d"), 3650
@@ -122,8 +122,26 @@ class App:
             raise UsageError("finer data is not used on several markets")
         return [kind, "-s", body["strategy"], "--symbols", *chosen]
 
+    def form_spec(self, mode, name):
+        if mode not in ("backtest", "hyperopt", "trade", "ai") or (name and not re.fullmatch(r"[A-Za-z0-9_]{1,60}", name)):
+            raise UsageError("unknown mode or strategy")
+        code, found = self.command("form-spec", mode, *(["-s", name] if name else []))
+        if code:
+            raise UsageError(str(found.get("error", "no spec"))[:300])
+        return found
+
+    def form_command(self, body):
+        """The command of a form as text. Nothing is run: this is how `trade` is offered, to be pasted in your own terminal."""
+        values = forms.from_web(body.get("mode"), body)
+        return {"command": forms.command_text(body["mode"], values)}
+
     def start(self, body):
-        args = self.arguments(body)
+        if body.get("command") == "form":
+            if body.get("mode") == "trade":
+                raise UsageError("trade is never started from this page: copy its command into your terminal")
+            args = forms.argv(body["mode"], forms.from_web(body.get("mode"), body))
+        else:
+            args = self.arguments(body)
         if sum(j["state"] in ("waiting", "running") for j in self.jobs.values()) >= MAX_PENDING:
             raise UsageError("too many runs are already waiting")
         job = {"id": uuid.uuid4().hex[:8], "created": time.time(), "state": "waiting", "command": " ".join(args), "result": None}
@@ -196,6 +214,9 @@ def server(ws, port, allowed=()):
                     return self.send(200, (packaged("webui") / name).read_bytes(), kind)
                 if url.path == "/api/overview":
                     return self.send(200, app.overview())
+                if url.path == "/api/form":
+                    query = parse_qs(url.query)
+                    return self.send(200, app.form_spec(query.get("mode", [""])[0], query.get("strategy", [""])[0] or None))
                 if url.path == "/api/jobs":
                     return self.send(200, sorted(app.jobs.values(), key=lambda j: -j["created"])[:50])
                 if url.path == "/api/report":
@@ -218,9 +239,9 @@ def server(ws, port, allowed=()):
                 if not 0 < size <= 4000:
                     raise UsageError("invalid size")
                 body = json.loads(self.rfile.read(size))
-                if self.path != "/api/run" or not isinstance(body, dict):
+                if self.path not in ("/api/run", "/api/form-command") or not isinstance(body, dict):
                     raise UsageError("invalid request")
-                self.send(200, app.start(body))
+                self.send(200, app.form_command(body) if self.path == "/api/form-command" else app.start(body))
             except (UsageError, ValueError, TypeError) as e:
                 self.send(400, {"error": str(e)[:300]})
             except Exception as e:

@@ -23,6 +23,7 @@ Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says whic
 | Position size, trees, frontier, Kalman | `kelly`, `tree`, `frontier`, `kalman` |
 | Run forward without orders | `backproof paper -s X --pairs A/B --stake-amount 100 --since 20261201` (never sends an order) |
 | **Check a result** | `backproof validate -s MyIdea` |
+| Write a command from the strategy and settings | `backproof form backtest -s X --print` (`form trade` only with `--print`) |
 | How fragile it is | `backproof stress -s MyIdea` (nearby settings, order of trades, regimes; no verdict) |
 | Search parameters | `backproof optimize -s MyIdea`, `backproof walk-forward -s MyIdea` |
 | Intraday | `download-data X --interval 1h` (file `X-1h`), `--detail X-1m` on `backtest` and `validate` to replay stops |
