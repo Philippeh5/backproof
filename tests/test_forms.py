@@ -71,11 +71,11 @@ def test_a_wrong_answer_is_asked_again(ws):
 
 
 def test_the_command_alone_needs_no_question(ws):
-    code, out = run(ws.root, "form", "--json", "backtest", "-s", "SmaCross", "--pairs", "BTC/USDT", "--print")
+    code, out = run(ws.root, "form", "--json", "backtest", "-s", "SmaCross", "--pairs", "BTC/USDT", "--print", "--no-ask")
     assert code == 0 and json.loads(out)["command"] == "backproof backtest -s SmaCross --pairs BTC/USDT"
-    code, out = run(ws.root, "form", "ai", "--print")
+    code, out = run(ws.root, "form", "ai", "--print", "--no-ask")
     assert code == 0 and "-s AdaptiveModel" in out
-    code, out = run(ws.root, "form", "--json", "hyperopt")
+    code, out = run(ws.root, "form", "--json", "hyperopt", "--no-ask")
     assert code == 2 and "name the strategy" in json.loads(out)["error"]
 
 
@@ -100,3 +100,28 @@ def test_the_spec_lists_fields_defaults_and_the_parameters_of_the_strategy(ws):
     assert code == 0 and {"epochs", "pairs", "stake_amount"} <= {f["name"] for f in spec["fields"]}
     assert any(p["name"] == "fast" for p in spec["params"]) and spec["strategy"] == "SmaCross"
     assert json.loads(run(ws.root, "form-spec", "ai", "--json")[1])["strategy"] == "AdaptiveModel"
+
+
+@pytest.mark.parametrize("body", [
+    {"mode": "trade", "strategy": "S", "values": {"pairs": "BTC/USDT --live"}},
+    {"mode": "trade", "strategy": "--live", "values": {}},
+    {"mode": "trade", "strategy": "S", "values": {"timeframe": "--live"}},
+    {"mode": "trade", "strategy": "S", "values": {"param.--live": 1}},
+    {"mode": "backtest", "strategy": "S", "values": {"pairs": "BTC/USDT --dir /tmp/x"}},
+    {"mode": "trade", "strategy": "S", "values": {"max_open_trades": "-3"}},
+    {"mode": "trade", "strategy": 5, "values": {}},
+    {"mode": "trade", "strategy": "S", "values": {"stake_amount": "-5"}},
+    {"strategy": "S", "values": {}},
+])
+def test_no_word_of_the_web_form_can_become_an_option(ws, body):
+    from backproof import web
+    with pytest.raises(UsageError):
+        web.App(ws).form_command(body)
+
+
+def test_a_wrong_mode_in_the_web_spec_is_a_400_not_a_500(ws):
+    from backproof import web
+    with pytest.raises(UsageError):
+        web.App(ws).form_spec("live", None)
+    with pytest.raises(UsageError):
+        web.App(ws).start({"command": "form", "strategy": "S", "values": {}})

@@ -87,6 +87,10 @@ def load_all(ws, twice=None):
 
     `twice`, if given, receives {name: [files]} for the names defined more than once."""
     found, errors, where = {}, {}, {}
+    from backproof import freqtrade_compat
+    freqtrade_compat.install_shim()
+    from backproof import indicators
+    indicators.install_shim()
     for path in sorted(ws.strategies.glob("*.py")):
         module_name = f"backproof_user_{path.stem}"
         try:

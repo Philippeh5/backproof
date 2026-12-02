@@ -5,22 +5,23 @@ from collections import namedtuple
 import numpy as np
 import pandas as pd
 
-from backproof import engine
+from backproof import engine, protections
 from backproof.engine import Bar
 from backproof.workspace import UsageError
 
-Settings = namedtuple("Settings", "cash fee slippage max_open stake roi stoploss trailing positive offset only_offset")
+Settings = namedtuple("Settings", "cash fee slippage max_open stake roi stoploss trailing positive offset only_offset protections", defaults=((),))
 Trade = namedtuple("Trade", "pair side entered left entry exit units stake fees profit ratio reason minutes")
 Result = namedtuple("Result", "trades open equity skipped start_point wanted", defaults=(None,))
 EXIT_ATTRIBUTES = ("stoploss", "minimal_roi", "trailing_stop", "trailing_stop_positive", "trailing_stop_positive_offset", "trailing_only_offset_is_reached")
 MAX_CELLS = 5_000_000
 
 
-def exit_rules(strategy, stake, max_open, cash, fee, slippage):
+def exit_rules(strategy, stake, max_open, cash, fee, slippage, protect=False, step=None):
     """Settings from a strategy's attributes (already checked by the strategy itself)."""
     roi = sorted((int(k), float(v)) for k, v in (strategy.minimal_roi or {}).items())
     return Settings(cash, fee, slippage, max_open, stake, roi, strategy.stoploss, bool(strategy.trailing_stop), strategy.trailing_stop_positive,
-                    float(strategy.trailing_stop_positive_offset or 0.0), bool(strategy.trailing_only_offset_is_reached))
+                    float(strategy.trailing_stop_positive_offset or 0.0), bool(strategy.trailing_only_offset_is_reached),
+                    tuple(protections.parse(getattr(strategy, "protections", None), step or pd.Timedelta(days=1))) if protect else ())
 
 
 def refuse_pairs_only(strategy):
@@ -89,12 +90,15 @@ def run(frames, make, rules, start=None):
     strategies = {p: make(p) for p in pairs}
     for p in pairs:
         strategies[p].prepare(frames[p].copy())
+    step_ = pd.Series(union).diff().median() if len(union) > 1 else pd.Timedelta(days=1)
+    locked, locked_all = {}, None  # protections: pair -> until, and all pairs -> until
     cash, held, wanted, trades = rules.cash, {}, {p: 0 for p in pairs}, []
-    last, skipped, equity, active_from = {}, {"no_slot": 0, "no_cash": 0}, {}, None
+    fresh = {p: True for p in pairs}  # a strategy written like Freqtrade's enters on the bar of its entry signal only, not again while the signal state lasts
+    last, skipped, equity, active_from = {}, {"no_slot": 0, "no_cash": 0, "protected": 0}, {}, None
     start = None if start is None else pd.Timestamp(start)
 
     def close(p, level, why, date):
-        nonlocal cash
+        nonlocal cash, locked_all
         t = held.pop(p)
         fill = level * (1 - t["side"] * rules.slippage)
         value = t["stake"] + t["side"] * t["units"] * (fill - t["entry"])
@@ -103,6 +107,12 @@ def run(frames, make, rules, start=None):
         profit = value - fee - t["stake"] - t["fee"]
         trades.append(Trade(p, t["side"], t["date"], date, t["entry"], fill, t["units"], t["stake"], t["fee"] + fee, profit, profit / t["stake"], why,
                             int((date - t["date"]) / pd.Timedelta(minutes=1))))
+        if rules.protections:
+            for pair_, until in protections.locks(rules.protections, trades, trades[-1], step_, union[0]):
+                if pair_ is None:
+                    locked_all = max(until, locked_all) if locked_all is not None else until
+                else:
+                    locked[pair_] = max(until, locked.get(pair_, until))
 
     for i, date in enumerate(union):
         live = start is None or date >= start
@@ -114,7 +124,10 @@ def run(frames, make, rules, start=None):
                 if p in held and wanted[p] != held[p]["side"]:
                     close(p, values[p][at[p][i]][0], "exit_signal", date)
             for p in present:
-                if p in held or wanted[p] == 0:
+                if p in held or wanted[p] == 0 or not fresh[p]:
+                    continue
+                if (locked_all is not None and date < locked_all) or date < locked.get(p, date):
+                    skipped["protected"] += 1
                     continue
                 if len(held) >= rules.max_open:
                     skipped["no_slot"] += 1
@@ -143,6 +156,7 @@ def run(frames, make, rules, start=None):
             row = values[p][at[p][i]]
             answer = strategies[p].on_bar(Bar(date, *row))
             wanted[p] = int(np.sign(answer)) if live and answer is not None and np.isfinite(answer) else 0
+            fresh[p] = getattr(strategies[p], "entry_event", True) is not False
     if not equity:
         raise UsageError("no bar in the period asked for")
     series = pd.Series(equity)

@@ -1,6 +1,7 @@
 """One function per command: returns (data, markdown text, exit code)."""
 import hashlib
 import json
+import re
 import shlex
 import sys
 import types
@@ -14,7 +15,7 @@ from backproof.workspace import DEFAULTS, UsageError, create
 
 
 MAX_CELLS = 20_000_000  # simulated prices held in memory at once
-DEFAULT_OPTIONS = {"blocks": 12, "metric": "sharpe", "train": 730, "test": 180}
+DEFAULT_OPTIONS = {"blocks": 12, "metric": "sharpe", "train": 730, "test": 180, "jobs": 1, "enable_protections": False}
 
 
 def parameters(cls, pairs_):
@@ -108,7 +109,7 @@ def detail_of(ws, a, prices):
 def key_for(ws, a, base):
     """Report name. A run with other settings gets its own file instead of replacing the standard one."""
     changed = {k: getattr(a, k, None) for k in ("param", "start", "end", "detail", "blocks", "metric", "train", "test", *PAIRS_OPTIONS, "epochs", "hyperopt_loss", "min_trades",
-                                                                           "random_state", "early_stop", "holdout", "spaces")}
+                                                                           "random_state", "early_stop", "holdout", "spaces", "jobs", "enable_protections")}
     changed = {k: v for k, v in changed.items() if v not in (None, DEFAULT_OPTIONS.get(k))}
     changed.update({k: ws.config[k] for k in ("fee", "slippage", "cash", "seed") if ws.config[k] != DEFAULTS[k]})
     if not changed:
@@ -324,7 +325,8 @@ def load_pairs(a, ws, cls, params):
         if len(frames[pair]) < 2:
             raise UsageError(f"{pair}: no data before {last:%Y-%m-%d}")
     costs = validate.costs(ws.config)
-    rules = trades.exit_rules(probe, stake_of(a.stake_amount, ws), a.max_open_trades or ws.config["max_open_trades"], costs["cash"], costs["fee"], costs["slippage"])
+    rules = trades.exit_rules(probe, stake_of(a.stake_amount, ws), a.max_open_trades or ws.config["max_open_trades"], costs["cash"], costs["fee"], costs["slippage"],
+                              protect=bool(getattr(a, "enable_protections", False)) or getattr(a, "command", "") == "paper", step=ids.step(timeframe))
     return exchange, pairs, timeframe, frames, first, last, probe, rules
 
 
@@ -379,6 +381,7 @@ def pairs_backtest(a, ws, cls, params):
             + f"\n\nClosed trades: {closed['closed_trades']} · won {report.ratio(closed['win_rate'], '.0%')} · profit factor "
               f"{report.ratio(closed['profit_factor'])} (money won over money lost) · profit {closed['profit']:+,.2f}"
               f" · {result.skipped['no_slot']} entries without a free slot, {result.skipped['no_cash']} the balance could not pay"
+              + (f", {result.skipped['protected']} blocked by a protection" if result.skipped.get("protected") else "")
             + (f"\n\n{len(result.open)} trade(s) still open at the end are valued in the account but are not closed trades: "
                + ", ".join(f"{o['pair']} ({o['unrealised']:+,.2f})" for o in result.open) if result.open else "")
             + "\n\n" + report.table(["Pair", "Closed", "Won", "Profit", "Market"],
@@ -396,8 +399,6 @@ def pairs_backtest(a, ws, cls, params):
 
 
 def run_hyperopt(a, ws):
-    if a.jobs not in (None, 1):
-        raise UsageError("--jobs: running epochs in parallel is not supported yet; it runs one at a time")
     if a.holdout is not None and not 0 <= a.holdout < 0.9:
         raise UsageError("--holdout is the share of the period kept out of the search, from 0 to 0.9 (default 0.3)")
     cls = strategy.get(ws, a.strategy)
@@ -432,12 +433,12 @@ def run_hyperopt(a, ws):
         return klass(**{**cls.params, **params, **chosen})
 
     def rules_of(s):
-        return trades.exit_rules(s, rules.stake, rules.max_open, rules.cash, rules.fee, rules.slippage)
+        return trades.exit_rules(s, rules.stake, rules.max_open, rules.cash, rules.fee, rules.slippage, protect=bool(rules.protections), step=ids.step(timeframe))
 
     seed = ws.config["seed"] if a.random_state is None else a.random_state
     epochs = a.epochs or 100
     shown = []
-    done = hyperopt.search(cls, train, build, rules_of, periods, bar, spaces, epochs, a.hyperopt_loss, a.min_trades or 10, seed, first, a.early_stop or 0,
+    done = hyperopt.search(cls, train, build, rules_of, periods, bar, spaces, epochs, a.hyperopt_loss, a.min_trades or 10, seed, first, a.early_stop or 0, jobs=a.jobs or 1,
                            say=lambda e: shown.append(e) or print(f"epoch {e.number}/{epochs}: loss {e.loss:.4g}, {e.trades} trades", file=sys.stderr, flush=True)
                            if (a.print_all or e.number % 10 == 0) else None)
     ranked = sorted(done, key=lambda e: e.loss)
@@ -1114,7 +1115,7 @@ def run_trade(a, ws):
     if not pairs or any(download.META.search(p) for p in pairs):
         raise UsageError("name the pairs with --pairs BTC/USDT ETH/USDT (no patterns)")
     mode = "sandbox" if sandbox else "live"
-    rules = trades.exit_rules(probe, stake, max_open, ws.config["cash"], ws.config["fee"], ws.config["slippage"])
+    rules = trades.exit_rules(probe, stake, max_open, ws.config["cash"], ws.config["fee"], ws.config["slippage"], protect=True, step=ids.step(timeframe))
     judged = trades.causality_all(lambda: instance(cls, params), {p: data.load(ws, ids.stem("binance", p, timeframe)) for p in pairs}, ws.config)
     if judged["status"] == "fail":
         raise UsageError(f"{cls.__name__} fails the look-ahead check ({judged['summary']}): it would trade on the future in backtests and on nothing real live")
@@ -1133,13 +1134,21 @@ def run_trade(a, ws):
             count += 1
             try:
                 last = trade.cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, state, stop, a.max_slippage, a.max_age, control=control)
+            except (live.Timeout, live.Rejected, OSError) as e:  # the network or the exchange hiccuped: ask again next cycle
+                notices.send(f"[{mode}] cycle failed, trying again: {type(e).__name__}: {str(e)[:200]}")
+                print(f"cycle failed ({type(e).__name__}): trying again next cycle", flush=True)
+                if a.once or (runs and count >= runs):
+                    raise
+                last = {"failed": True}
+                notices.wait(30, control)
+                continue
             except Exception as e:
                 notices.send(f"[{mode}] the bot stopped: {type(e).__name__}: {str(e)[:300]}")
                 raise
             notices.cycle(mode, last)
             print(f"[{last.get('bar', 'halted')}] held {last.get('held', {})}, lost today {last.get('lost_today', 0):.2f}"
                   + (f", DIFFERENCES {last['differences']}" if last.get("differences") else ""), flush=True)
-            if (runs and count >= runs) or stop.exists():
+            if runs and count >= runs:  # a STOP file only pauses the orders: /start or deleting the file goes on
                 break
             width = ids.step(timeframe)
             notices.wait(a.every if a.every is not None else max((trade.now().floor(width) + width + pd.Timedelta(seconds=20) - trade.now()).total_seconds(), 20), control)
@@ -1321,6 +1330,13 @@ def form_spec(a, ws):
     return out, json.dumps(out, default=str, indent=1), 0
 
 
+def _is_tty():
+    try:
+        return bool(sys.stdin.isatty())
+    except (AttributeError, ValueError, OSError):  # no usable standard input (a test runner, a service)
+        return False
+
+
 def run_form(a, ws):
     """`backproof form MODE ...`: the command of MODE written from what is typed here, answers to questions, then the strategy and backproof.json."""
     import shlex
@@ -1331,11 +1347,15 @@ def run_form(a, ws):
     command = "backtest" if a.mode == "ai" else a.mode
     if a.mode == "ai" and "-s" not in rest and "--strategy" not in rest:
         rest = ["-s", "AdaptiveModel", *rest]
-    if "-s" not in rest and "--strategy" not in rest and not (sys.stdin.isatty() and "--no-ask" not in flags):
+    tty = _is_tty()
+    if "-s" not in rest and "--strategy" not in rest and not (tty and "--no-ask" not in flags):
         raise UsageError("name the strategy: backproof form " + a.mode + " -s NAME")
     extra = []
-    if sys.stdin.isatty() and "--no-ask" not in flags and "--print" not in flags or ("--all" in flags and sys.stdin.isatty()):
-        extra = forms.ask(ws, a.mode, rest, every="--all" in flags)
+    if tty and "--no-ask" not in flags and ("--print" not in flags or "--all" in flags):
+        try:
+            extra = forms.ask(ws, a.mode, rest, every="--all" in flags)
+        except (EOFError, OSError):
+            raise UsageError("no terminal to answer the questions: give the options on the command line, or --no-ask") from None
     words = [*rest, *extra]
     line = shlex.join(["backproof", command, *words])
     if "--print" in flags:
@@ -1343,3 +1363,42 @@ def run_form(a, ws):
     print(line, flush=True)
     code = cli.main([command, "--dir", str(ws.root), *words])
     return {"command": line, "exit": code}, "", code
+
+
+FORMATS = ("csv", "json", "parquet", "feather")
+
+
+def convert_data(a, ws):
+    """Move candle files between csv and json / parquet / feather (the last two need `pip install pyarrow`). The engine reads csv: this is for exchange of files."""
+    if a.format_from == a.format_to:
+        raise UsageError("--format-from and --format-to are the same")
+    done, skipped = [], []
+    for path in sorted(ws.data.glob(f"*.{a.format_from}")):
+        if path.stem.startswith("deribit_") or (a.pairs and not any(re.fullmatch(p, path.stem) or p == path.stem for p in a.pairs)):
+            continue
+        target = path.with_suffix("." + a.format_to)
+        if target.exists() and not a.overwrite:
+            skipped.append(path.stem)
+            continue
+        try:
+            if a.format_from == "csv":
+                frame = pd.read_csv(path, parse_dates=["date"], index_col="date")
+            elif a.format_from == "json":
+                frame = pd.read_json(path, orient="records", convert_dates=["date"]).set_index("date")
+            else:
+                frame = (pd.read_parquet if a.format_from == "parquet" else pd.read_feather)(path)
+                frame = frame.set_index("date") if "date" in frame.columns else frame
+            frame = data.validate_prices(frame, path.name)[data.COLUMNS]
+            if a.format_to == "csv":
+                frame.to_csv(target, date_format="%Y-%m-%d %H:%M:%S" if (frame.index.normalize() != frame.index).any() else "%Y-%m-%d")
+            elif a.format_to == "json":
+                frame.reset_index().to_json(target, orient="records", date_format="iso", date_unit="s")
+            else:
+                (frame.reset_index().to_parquet if a.format_to == "parquet" else frame.reset_index().to_feather)(target)
+        except ImportError:
+            raise UsageError(f"{a.format_to if a.format_to in ('parquet', 'feather') else a.format_from} needs the pyarrow library: pip install pyarrow") from None
+        done.append(path.stem)
+        if a.erase:
+            path.unlink()
+    text = f"{len(done)} file(s) written as {a.format_to}" + (f", {len(skipped)} left as they were (already converted; --overwrite replaces them)" if skipped else "") + "."
+    return {"converted": done, "skipped": skipped}, text, 0

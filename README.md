@@ -125,6 +125,9 @@ slower than `--process` allows beta), the measurement noise comes from a regress
 real money needs `--live`; the settings are those of Freqtrade. **Trading is risky and you can lose everything you put in; this software comes with no warranty, and
 it has been tried only against a simulated exchange.** Read [docs/live-trading.md](docs/live-trading.md) first.
 
+## Freqtrade strategies
+A strategy written for Freqtrade (`populate_indicators`, `enter_long`...) runs unchanged in the multi-pair modes: [docs/freqtrade-strategies.md](docs/freqtrade-strategies.md).
+
 ## One form for backtest, hyperopt, trade and ai
 `backproof form hyperopt -s SmaCross` asks the open fields (pairs, bar length, period, stake...) with the default of the strategy or of `backproof.json`
 in brackets, then prints and runs the command. The web page has the same form. See [docs/forms.md](docs/forms.md).

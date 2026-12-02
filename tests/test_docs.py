@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from backproof import cli, data, multi, strategy, validate
+from backproof.freqtrade_compat import IStrategy
 
 ROOT = Path(__file__).resolve().parent.parent
 BLOCKS = [(path.name, i, code) for path in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
@@ -30,6 +31,11 @@ def test_example_runs(ws, quick, source, number, code):
             if cls.multi:
                 frames = multi.align({s: data.load(ws, s) for s in ("DEMO_A", "DEMO_B")})
                 assert multi.run(frames, cls()).equity.iloc[-1] > 0
+            elif issubclass(cls, IStrategy):  # exits are applied by the multi-pair modes only: load it, compute its signals
+                frame = data.load(ws, "DEMO_A")
+                instance = cls()
+                instance.prepare(frame)
+                assert len(instance.wanted) == len(frame)
             else:
                 assert validate.validate(cls, data.load(ws, "DEMO_A"), quick)["checks"][0]["status"] == "pass"
     finally:

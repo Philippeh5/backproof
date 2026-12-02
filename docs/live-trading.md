@@ -62,4 +62,4 @@ Put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env` (bot from @BotFather).
 exchange, a STOP, and when it stops on an error. It also answers Freqtrade's commands, **from that one chat only** (other chats are ignored):
 `/status` `/count` `/balance` `/profit` `/stopentry` `/startentry` `/forceexit <pair|all>` `/stop` `/start` `/help` `/version`.
 No command changes a setting, reads a key or buys; `/forceexit` sells only what the bot holds. Messages sent while the bot was off are forgotten at
-startup. A failed notice never stops the bot and never shows the token. Anyone who controls your Telegram account controls these commands: protect it.
+startup. A failed notice never stops the bot and never shows the token. Use a **private chat** with your bot: in a group, any member could send commands. `/stop` pauses the orders and the bot keeps running (`/start` resumes; a STOP file made by hand is deleted by hand); `/forceexit` is refused while stopped. Anyone who controls your Telegram account controls these commands: protect it.

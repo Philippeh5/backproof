@@ -22,7 +22,7 @@ def http_post(url, payload, timeout=10):
 class Notifier:
     def __init__(self, token, chat, post=http_post, say=print):
         self.token, self.chat, self.post, self.say = token, chat, post, say
-        self.failed, self.offset = False, 0
+        self.failed, self.offset, self.drained = False, 0, False
 
     @property
     def on(self):
@@ -33,6 +33,7 @@ class Notifier:
             return False
         try:
             self.post(f"https://api.telegram.org/bot{self.token}/sendMessage", {"chat_id": self.chat, "text": text[:3500]})
+            self.failed = False
             return True
         except Exception as e:  # a notice must never stop the bot
             if not self.failed:  # say it once
@@ -50,7 +51,8 @@ class Notifier:
             if not self.failed:
                 self.say(f"  telegram commands failed ({type(e).__name__}); the bot goes on")
             self.failed = True
-            return []
+            return None
+        self.failed = False
         out = []
         for u in (answer or {}).get("result", []):
             m = u.get("message") or {}
@@ -61,8 +63,12 @@ class Notifier:
     def drain(self):
         """Forget what was sent while the bot was off: an old /forceexit must not run now."""
         got = self.poll(-1, 0)
+        if got is None:  # could not ask: nothing is answered until the old messages have been dropped
+            return False
         if got:
             self.offset = got[-1][0] + 1
+        self.drained = True
+        return True
 
     def wait(self, seconds, handle, clock=time.monotonic):
         """Sleep `seconds`, answering commands as they arrive (the long poll is the sleep)."""
@@ -71,7 +77,10 @@ class Notifier:
             if not self.on:
                 time.sleep(max(end - clock(), 0))
                 return
-            for number, text in self.poll(self.offset, int(min(max(end - clock(), 1), 20))):
+            if not self.drained and not self.drain():
+                time.sleep(min(5, max(end - clock(), 0)))
+                continue
+            for number, text in self.poll(self.offset, int(min(max(end - clock(), 1), 20))) or []:
                 self.offset = number + 1
                 if text.startswith("/"):
                     self.send(handle(text))
@@ -92,6 +101,7 @@ def from_env(root, say=print):
     return Notifier(env.get(root, "TELEGRAM_BOT_TOKEN"), env.get(root, "TELEGRAM_CHAT_ID"), say=say)
 
 
+MARK = "stopped from Telegram\n"
 HELP = ("/status open trades · /balance free money · /profit realised profit · /count open trades · /stopentry no new trade · /startentry again · "
         "/forceexit <pair|all> sell what the bot holds · /stop no order at all · /start orders again · /help")
 
@@ -121,7 +131,8 @@ class Control:
                     return "no open trade"
                 return "\n".join(f"{p}: {u:g} units, about {u * self.venue.price(p):,.2f} {live.venue_quote(p)}" for p, u in held.items())
             if name == "/balance":
-                return "\n".join(f"{q}: {self.venue.free_quote(f'X/{q}'):,.2f} free" for q in dict.fromkeys(live.venue_quote(p) for p in self.pairs))
+                first = {live.venue_quote(p): p for p in reversed(self.pairs)}  # a real pair of each quote currency
+                return "\n".join(f"{q}: {self.venue.free_quote(p):,.2f} free" for q, p in first.items())
             if name == "/profit":
                 total = sum(p for _, p in book._walk()[1])
                 return f"realised profit of the bot: {total:+,.2f}; lost today: {book.lost_today():,.2f}"
@@ -132,17 +143,25 @@ class Control:
                 self.stop_entries = False
                 return "new trades are allowed again"
             if name == "/stop":
-                Path(self.stop_file).write_text("stopped from Telegram\n")
-                return "stopped: no order is sent until /start"
+                Path(self.stop_file).write_text(MARK)
+                return "stopped: no order is sent until /start (the bot keeps running)"
             if name == "/start":
-                Path(self.stop_file).unlink(missing_ok=True)
+                path = Path(self.stop_file)
+                if path.exists() and path.read_text() != MARK:
+                    return "the STOP file was made by hand: delete it yourself"
+                path.unlink(missing_ok=True)
                 return "orders are sent again"
             if name == "/forceexit":
+                if Path(self.stop_file).exists():
+                    return "stopped: /start first (no order is sent while the bot is stopped)"
+                blocked = live.settle_pending(self.venue, self.journal)
+                if blocked & set(held):
+                    return "an earlier order on " + ", ".join(sorted(blocked & set(held))) + " has an unknown outcome: asked again, try in a minute"
                 targets = list(held) if rest.strip().lower() == "all" else [rest.strip().upper()]
                 targets = [t for t in targets if t in held]
                 if not targets:
                     return "nothing to sell there: " + (", ".join(held) or "no open trade")
-                orders = [live.Order(live.client_id("force", p, live.now_utc().isoformat(), "exit"), p, "sell", live.round_down(self.venue, p, held[p]), True, self.venue.price(p)) for p in targets]
+                orders = [live.Order(live.client_id("force", p, f"{held[p]:.10f}|{len(self.journal.rows())}", "exit"), p, "sell", live.round_down(self.venue, p, held[p]), True, self.venue.price(p)) for p in targets]
                 out = live.execute(self.venue, orders, self.journal, None, None)
                 return "; ".join(f"sell {o.units:g} {o.pair}: {out[o.client_id]}" for o in orders)
             return "unknown command. " + HELP

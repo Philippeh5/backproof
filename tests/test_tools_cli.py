@@ -109,3 +109,23 @@ def test_paper_trading_refuses_an_unlimited_stake_and_unknown_pairs(paper_home):
     assert code == 2 and "stake amount" in json.loads(out)["error"]
     code, out = run(paper_home, "paper", "-s", "SmaCross", "--pairs", "XRP/USDT", "--no-download", "--stake-amount", "10", "--once", "--json")
     assert code == 2 and "download-data" in json.loads(out)["error"]
+
+
+def test_convert_data_round_trips_csv_through_json_without_changing_a_value(tmp_path):
+    import pandas as pd
+    from test_cli import run as cli
+    from backproof.workspace import create
+    create(tmp_path)
+    before = pd.read_csv(tmp_path / "data" / "DEMO_A.csv", parse_dates=["date"], index_col="date")
+    code, out = cli(tmp_path, "convert-data", "--format-to", "json", "--pairs", "DEMO_A", "--json")
+    assert code == 0 and __import__("json").loads(out)["converted"] == ["DEMO_A"] and (tmp_path / "data" / "DEMO_A.json").is_file()
+    (tmp_path / "data" / "DEMO_A.csv").rename(tmp_path / "data" / "DEMO_A.old")
+    code, out = cli(tmp_path, "convert-data", "--format-from", "json", "--format-to", "csv", "--pairs", "DEMO_A", "--json")
+    after = pd.read_csv(tmp_path / "data" / "DEMO_A.csv", parse_dates=["date"], index_col="date")
+    pd.testing.assert_frame_equal(before[after.columns], after, check_freq=False)
+    code, out = cli(tmp_path, "convert-data", "--format-from", "json", "--format-to", "csv", "--pairs", "DEMO_A", "--json")
+    assert __import__("json").loads(out)["skipped"] == ["DEMO_A"]  # not replaced without --overwrite
+    pytest = __import__("pytest")
+    arrow = pytest.importorskip("pyarrow")
+    code, out = cli(tmp_path, "convert-data", "--format-to", "parquet", "--pairs", "DEMO_A", "--json")
+    assert code == 0 and (tmp_path / "data" / "DEMO_A.parquet").is_file()

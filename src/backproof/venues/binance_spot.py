@@ -70,7 +70,10 @@ class BinanceSpot(live.Venue):
         return live.Timeout(text)  # a network problem or anything unclear: the outcome is unknown, so it is asked about, not repeated
 
     def price(self, pair):
-        return float(self._call("fetch_ticker", pair)["last"])
+        last = self._call("fetch_ticker", pair).get("last")
+        if not last:
+            raise live.Timeout("the exchange gave no last price")
+        return float(last)
 
     def rules(self, pair):
         limits = self._call("market", pair).get("limits", {})

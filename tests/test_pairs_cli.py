@@ -207,7 +207,7 @@ def test_hyperopt_results_can_be_listed_and_shown(pairs):
     assert "Sharpe" in run(pairs, "list-hyperoptloss")[1]
 
 
-@pytest.mark.parametrize("extra,word", [(["-j", "4"], "parallel"), (["--hyperopt-loss", "Fancy"], "unknown loss"), (["--spaces", "sell"], "unknown space"),
+@pytest.mark.parametrize("extra,word", [(["--hyperopt-loss", "Fancy"], "unknown loss"), (["--spaces", "sell"], "unknown space"),
                                         (["--holdout", "0.95"], "holdout"), (["--set", "stoploss=lots"], "JSON"), (["--set", "color=1"], "expected name=value"),
                                         (["--spaces", "trailing"], "needs a stoploss")])
 def test_hyperopt_refuses_by_name(pairs, extra, word):

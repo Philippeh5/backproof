@@ -229,3 +229,78 @@ def test_commands_sent_while_the_bot_was_off_are_forgotten():
     bot = notify.Notifier("TOK", "42", post=post, say=lambda t: None)
     bot.drain()
     assert seen[0]["offset"] == -1 and bot.offset == 51
+
+
+# ---- found by the fifth independent trial ----
+def test_a_few_grains_left_by_rounding_and_fees_are_not_a_trade(desk):
+    from backproof import live as lv
+    assert lv.dust(desk.venue, "BTC/USDT", 0.000655, 50.0) and lv.dust(desk.venue, "BTC/USDT", 0.0004, 50.0) and not lv.dust(desk.venue, "BTC/USDT", 2.0, 50.0)
+    desk.cycle()
+    desk.journal.add(client_id="x", pair="BTC/USDT", outcome="fill", side="sell", units=1.997, price=50.0, fee_quote=0.0)  # 0.001 grain left of the 1.998 bought
+    desk.last, desk.venue.calls = 300, 1
+    again = desk.cycle()
+    assert again["held"] == {} and all(o["units"] > 0 for o in again["orders"])  # no zero-size sale, the slot is free
+
+
+def test_an_order_with_an_unknown_outcome_blocks_its_pair_and_is_never_sent_again_on_the_next_bar(desk):
+    from backproof import live as lv
+    desk.venue.fail = ["lost"]
+    first = desk.cycle()
+    assert list(first["outcomes"].values()) == ["unknown"] and desk.venue.calls == 1
+    desk.grow(301)
+    desk.last = 301
+    second = desk.cycle()  # a new bar, a new client id: the old order is asked about first, and nothing new is sent on that pair
+    assert second["orders"] == [] and desk.venue.calls == 1 and any("unknown outcome" in why for _, why in second["skipped"])
+    desk.grow(302)
+    desk.last = 302
+    desk.cycle()  # third question: written off as not sent
+    desk.grow(303)
+    desk.last = 303
+    assert desk.venue.calls == 1 or desk.venue.calls == 2  # it may try again only after it was written off
+    assert any(r.get("outcome") == "lost" for r in desk.journal.rows())
+
+
+def test_a_line_torn_by_a_crash_does_not_swallow_the_next_record(tmp_path):
+    from backproof import live as lv
+    journal = lv.Journal(tmp_path / "j.jsonl")
+    journal.add(client_id="a", outcome="fill", pair="A/B", side="buy", units=1.0, price=1.0)
+    with open(journal.path, "a") as f:
+        f.write('{"client_id": "b", "outcome": "fi')  # the crash
+    journal.add(client_id="c", outcome="fill", pair="A/B", side="buy", units=2.0, price=1.0)
+    assert lv.Book(journal).positions() == {"A/B": 3.0}
+
+
+def test_balance_asks_about_real_pairs_and_forceexit_respects_stop_and_unknown_orders(desk):
+    from backproof import notify
+    asked = []
+    desk.venue.free_quote = lambda pair: asked.append(pair) or 12.5
+    control = notify.Control(desk.venue, desk.journal, ["BTC/USDT"], LIMITS, desk.stop, "9.9")
+    assert "USDT: 12.50" in control("/balance") and asked == ["BTC/USDT"]
+    desk.cycle()
+    control("/stop")
+    assert "stopped" in control("/forceexit all") and desk.venue.calls == 1  # no order while stopped
+    control("/start")
+    desk.stop.write_text("by hand")
+    assert "by hand" in control("/start") and desk.stop.exists()  # a STOP file made by hand is not removed by Telegram
+    desk.stop.unlink()
+    desk.venue.fail = ["lost"]
+    assert "unknown" in control("/forceexit all")
+    assert "unknown outcome" in control("/forceexit all") and desk.venue.calls == 2  # asked again, not sold a second time
+
+
+def test_nothing_is_answered_before_the_old_messages_were_dropped():
+    from backproof import notify
+    answered, state = [], {"n": 0}
+
+    def post(url, payload, timeout=10):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise OSError("down")
+        old = {"update_id": 5, "message": {"chat": {"id": 42}, "text": "/forceexit all"}}
+        return {"result": [old] if payload["offset"] <= 5 else []}  # like Telegram: nothing at or after an offset past it
+
+    ticks = iter(range(0, 1000, 2))
+    bot = notify.Notifier("TOK", "42", post=post, say=lambda t: None)
+    assert bot.drain() is False and bot.offset == 0
+    bot.wait(8, lambda text: answered.append(text) or "x", clock=lambda: next(ticks))
+    assert "/forceexit all" not in answered  # the first successful poll was the drain, which forgot it

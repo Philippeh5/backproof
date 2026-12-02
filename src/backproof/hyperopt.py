@@ -121,41 +121,72 @@ def with_exits(cls, exits):
     return type(cls.__name__, (cls,), dict(exits)) if exits else cls
 
 
-def search(cls, frames, build, rules_of, periods, bar_minutes, spaces, epochs, loss, min_trades, seed, start, early_stop=0, say=None):
+_CTX = {}
+
+
+def _evaluate(task):
+    """One candidate. Runs in this process, or in a forked worker that inherited `_CTX`."""
+    exits, params = task
+    c = _CTX
+    sub = with_exits(c["cls"], exits)
+    probe = c["build"](sub, params)
+    result = trades.run(c["frames"], lambda pair: c["build"](sub, params), c["rules_of"](probe), c["start"])
+    return loss_of(c["loss"], result, c["rules_of"](probe), c["periods"], c["min_trades"])
+
+
+def search(cls, frames, build, rules_of, periods, bar_minutes, spaces, epochs, loss, min_trades, seed, start, early_stop=0, say=None, jobs=1):
     """Run the epochs. `build(strategy class, params)` gives one strategy (and raises ValueError for a combination it refuses);
-    `rules_of(strategy)` gives the trade settings of a strategy."""
+    `rules_of(strategy)` gives the trade settings of a strategy. With `jobs` > 1 (Linux), candidates are drawn `jobs` at a time and run in parallel:
+    the same seed and the same `jobs` give the same epochs."""
+    import sys
+    if jobs > 1 and not sys.platform.startswith("linux"):
+        raise UsageError("--jobs above 1 needs Linux (it forks the search workers)")
+    _CTX.update(cls=cls, frames=frames, build=build, rules_of=rules_of, periods=periods, loss=loss, min_trades=min_trades, start=start)
     rng, space = random.Random(seed), Space(cls, spaces, bar_minutes)
     seen, done = {}, []
     random_epochs = max(epochs * 2 // 5, 1)
     best_at, tried = 0, 0
-    while len(done) < epochs and tried < epochs * 20:
-        tried += 1
-        if len(done) < random_epochs or not done:
-            params, exits = space.draw(rng)
-        else:
-            pool = sorted(done, key=lambda e: e.loss)[:5]
-            parent = rng.choice(pool)
-            params, exits = space.mutate(parent.params, parent.exits, rng)
-        key = repr((sorted(params.items()), sorted(exits.items(), key=lambda kv: kv[0])))
-        if key in seen:
-            continue
-        seen[key] = True
-        try:
-            sub = with_exits(cls, exits)
-            probe = build(sub, params)
-        except ValueError:  # a combination the strategy refuses (its setup, or an exit rule that does not fit)
-            continue
-        result = trades.run(frames, lambda pair: build(sub, params), rules_of(probe), start)
-        value, stat, metrics = loss_of(loss, result, rules_of(probe), periods, min_trades)
-        epoch = Epoch(len(done) + 1, params, exits, value, stat["closed_trades"], stat["profit"], None if metrics is None else metrics["sharpe"],
-                      None if metrics is None else metrics["max_drawdown"])
-        done.append(epoch)
-        if say:
-            say(epoch)
-        if value < min(e.loss for e in done[:-1] or [epoch]) or len(done) == 1:
-            best_at = len(done)
-        if early_stop and len(done) - best_at >= early_stop:
-            break
+    pool = None
+    if jobs > 1:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+        pool = ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("fork"))
+    try:
+        while len(done) < epochs and tried < epochs * 20:
+            batch = []
+            while len(batch) < min(jobs, epochs - len(done)) and tried < epochs * 20:
+                tried += 1
+                if len(done) < random_epochs or not done:
+                    params, exits = space.draw(rng)
+                else:
+                    pool_best = sorted(done, key=lambda e: e.loss)[:5]
+                    parent = rng.choice(pool_best)
+                    params, exits = space.mutate(parent.params, parent.exits, rng)
+                key = repr((sorted(params.items()), sorted(exits.items(), key=lambda kv: kv[0])))
+                if key in seen:
+                    continue
+                seen[key] = True
+                try:
+                    build(with_exits(cls, exits), params)
+                except ValueError:  # a combination the strategy refuses (its setup, or an exit rule that does not fit)
+                    continue
+                batch.append((params, exits))
+            if not batch:
+                break
+            answers = list(pool.map(_evaluate, [(e, p) for p, e in batch])) if pool else [_evaluate((e, p)) for p, e in batch]
+            for (params, exits), (value, stat, metrics) in zip(batch, answers):
+                epoch = Epoch(len(done) + 1, params, exits, value, stat["closed_trades"], stat["profit"], None if metrics is None else metrics["sharpe"],
+                              None if metrics is None else metrics["max_drawdown"])
+                done.append(epoch)
+                if say:
+                    say(epoch)
+                if value < min(e.loss for e in done[:-1] or [epoch]) or len(done) == 1:
+                    best_at = len(done)
+            if early_stop and len(done) - best_at >= early_stop:
+                break
+    finally:
+        if pool:
+            pool.shutdown()
     if not done:
         raise UsageError("no valid candidate was found: the strategy refuses every combination drawn")
     return done

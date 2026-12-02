@@ -132,14 +132,15 @@ class App:
 
     def form_command(self, body):
         """The command of a form as text. Nothing is run: this is how `trade` is offered, to be pasted in your own terminal."""
-        values = forms.from_web(body.get("mode"), body)
-        return {"command": forms.command_text(body["mode"], values)}
+        mode = body.get("mode")
+        values = forms.from_web(mode, body)
+        return {"command": forms.command_text(mode, values)}
 
     def start(self, body):
         if body.get("command") == "form":
             if body.get("mode") == "trade":
                 raise UsageError("trade is never started from this page: copy its command into your terminal")
-            args = forms.argv(body["mode"], forms.from_web(body.get("mode"), body))
+            args = forms.argv(body.get("mode"), forms.from_web(body.get("mode"), body))
         else:
             args = self.arguments(body)
         if sum(j["state"] in ("waiting", "running") for j in self.jobs.values()) >= MAX_PENDING:
@@ -226,6 +227,8 @@ def server(ws, port, allowed=()):
                 if picture and (ws.results / picture[1]).is_file():
                     return self.send(200, (ws.results / picture[1]).read_bytes(), "image/png")
                 self.send(404, {"error": "not found"})
+            except UsageError as e:
+                self.send(400, {"error": str(e)[:300]})
             except Exception as e:
                 self.send(500, {"error": str(e)[:300]})
 

@@ -39,7 +39,9 @@ FIELDS = (
 )
 KINDS = {n: (f, k, label, modes, asked) for n, f, k, label, modes, asked in FIELDS}
 NUMBERS = {"int": int, "float": float}
-SAFE = re.compile(r"[A-Za-z0-9_./:\-]{1,80}")
+SAFE = re.compile(r"[A-Za-z0-9_./:][A-Za-z0-9_./:\-]{0,79}")  # never a leading "-": a word cannot become an option
+NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,59}")
+MINIMUM = {"max_open_trades": 1, "epochs": 1, "min_trades": 1, "early_stop": 1, "every": 1, "stake_amount": 1e-12, "holdout": 0.0}
 
 
 def fields(mode):
@@ -121,9 +123,11 @@ def argv(mode, values):
         elif kind == "list":
             out += [flag, *(value if isinstance(value, list) else parse("list", value))]
         else:
-            out += [flag, str(value)]
+            out += [f"{flag}={value}"] if str(value).startswith("-") else [flag, str(value)]  # "=" keeps a leading "-" from being read as an option
     for key, value in values.items():
         if key.startswith("param.") and value not in (None, ""):
+            if not NAME.fullmatch(key[6:]):
+                raise UsageError(f"{key}: not a parameter name")
             out += ["--param", f"{key[6:]}={value}"]
         elif key.startswith("exit.") and key[5:] in EXITS and value not in (None, ""):
             out += ["--set", f"{key[5:]}={value if isinstance(value, str) else json.dumps(value)}"]
@@ -200,7 +204,10 @@ def from_web(mode, body):
     """The command for a web request, every value checked; the page never sets `live`."""
     if mode not in ("backtest", "hyperopt", "trade", "ai"):
         raise UsageError("unknown mode")
-    values = {"strategy": parse("text", body.get("strategy") or ("AdaptiveModel" if mode == "ai" else ""))}
+    name = body.get("strategy") or ("AdaptiveModel" if mode == "ai" else "")
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        raise UsageError("the strategy is a name such as SmaCross")
+    values = {"strategy": name}
     given = body.get("values")
     if not isinstance(given, dict) or len(given) > 40:
         raise UsageError("invalid values")
@@ -213,8 +220,10 @@ def from_web(mode, body):
         if key in allowed:
             kind = allowed[key][2]
             values[key] = parse(kind, " ".join(map(str, raw)) if isinstance(raw, list) else str(raw))
+            if key in MINIMUM and values[key] != "unlimited" and not values[key] >= MINIMUM[key]:
+                raise UsageError(f"{key}: too small")
         elif key.startswith("param."):
-            if not SAFE.fullmatch(key[6:]) or isinstance(raw, (dict, list)):
+            if not NAME.fullmatch(key[6:]) or isinstance(raw, (dict, list)):
                 raise UsageError(f"{key}: invalid")
             values[key] = parse("text", str(raw)) if not isinstance(raw, (bool, int, float)) else raw
         elif key.startswith("exit.") and key[5:] in EXITS:

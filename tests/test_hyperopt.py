@@ -49,8 +49,8 @@ def rules_of(strategy):
     return trades.exit_rules(strategy, 100.0, 2, 1000.0, 0.001, 0.0)
 
 
-def run(seed=0, epochs=30, spaces=("buy", "roi", "stoploss", "trailing"), loss="SharpeHyperOptLoss", min_trades=3, early_stop=0):
-    return hyperopt.search(Toy, frames(), build, rules_of, 365.25, 1440, hyperopt.expand_spaces(spaces), epochs, loss, min_trades, seed, None, early_stop)
+def run(seed=0, epochs=30, spaces=("buy", "roi", "stoploss", "trailing"), loss="SharpeHyperOptLoss", min_trades=3, early_stop=0, jobs=1):
+    return hyperopt.search(Toy, frames(), build, rules_of, 365.25, 1440, hyperopt.expand_spaces(spaces), epochs, loss, min_trades, seed, None, early_stop, jobs=jobs)
 
 
 def test_the_same_seed_gives_the_same_epochs():
@@ -132,3 +132,13 @@ def test_the_luck_check_is_a_probability_and_needs_enough_candidates():
     found = hyperopt.luck_check(done, 365.25, result.equity)
     assert found is not None and 0 <= found["probability"] <= 1 and found["candidates"] >= 20
     assert hyperopt.luck_check(done[:1], 365.25, result.equity) is None
+
+
+def test_parallel_workers_run_the_same_kind_of_search_and_are_repeatable():
+    import sys
+    if not sys.platform.startswith("linux"):
+        pytest.skip("workers are forked on Linux only")
+    one = run(jobs=1)
+    two_a, two_b = run(jobs=3), run(jobs=3)
+    assert [e.params for e in two_a] == [e.params for e in two_b] and [e.loss for e in two_a] == [e.loss for e in two_b]  # same seed and jobs: same epochs
+    assert len(two_a) == len(one) and one[0].params == two_a[0].params  # the first draws do not depend on the workers

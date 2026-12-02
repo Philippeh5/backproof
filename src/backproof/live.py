@@ -86,8 +86,9 @@ class Journal:
 
     def add(self, **entry):
         entry.setdefault("at", now_utc().isoformat(timespec="seconds"))
+        torn = self.path.is_file() and self.path.stat().st_size > 0 and not self.path.read_bytes().endswith(b"\n")  # a crash in the middle of a line
         with open(self.path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, default=str) + "\n")
+            f.write(("\n" if torn else "") + json.dumps(entry, default=str) + "\n")
             f.flush()
             os.fsync(f.fileno())
 
@@ -149,10 +150,10 @@ def venue_quote(pair):
     return pair.split("/")[-1].split(":")[0]
 
 
-def plan(strategy, bar, wanted, held, price, limits, lost_today, venue):
+def plan(strategy, bar, wanted, held, price, limits, lost_today, venue, blocked=()):
     """Orders to send now, and what was left out and why. `wanted`: {pair: -1, 0 or 1} decided at the last close; `held`: {pair: units the
     bot holds}; `price`: {pair: last price}. `lost_today` is required: without it the daily loss limit would be silently off.
-    Entries stop when the limits say so; exits never do."""
+    Entries stop when the limits say so; exits do not depend on them."""
     check_limits(limits)
     if lost_today is None:
         raise UsageError("the loss of the day must be given")
@@ -163,11 +164,14 @@ def plan(strategy, bar, wanted, held, price, limits, lost_today, venue):
                          + ": a spot market cannot short, and the bot never sells what it did not buy")
     for pair, side in wanted.items():
         units = held.get(pair, 0.0)
+        if pair in blocked:
+            skipped.append((pair, "an earlier order on this pair has an unknown outcome"))
+            continue
         if units > 1e-12 and side <= 0:  # leaving is always allowed, and only what the bot bought is sold
             orders.append(Order(client_id(strategy, pair, bar, "exit"), pair, "sell", round_down(venue, pair, units), True, price[pair]))
             open_count -= 1
     for pair, side in wanted.items():
-        if side <= 0 or held.get(pair, 0.0) > 1e-12:
+        if side <= 0 or held.get(pair, 0.0) > 1e-12 or pair in blocked:
             continue
         if open_count >= limits.max_open:
             skipped.append((pair, "no free slot"))
@@ -196,7 +200,7 @@ def plan(strategy, bar, wanted, held, price, limits, lost_today, venue):
 def execute(venue, orders, journal, stop_file=None, max_slippage=None):
     """Send each order once. Returns {client_id: outcome}: filled, sent, already_there, rejected, unknown (to be checked later), halted.
     A fill more than `max_slippage` (a fraction) away from the expected price halts the rest of the cycle."""
-    out, known, halted = {}, journal.seen(), False
+    out, known, halted = {}, journal.seen(), False  # (a slippage above the limit stops the rest of the cycle, exits included)
     for order in orders:
         if halted or (stop_file is not None and Path(stop_file).exists()):
             out[order.client_id] = "halted"
@@ -211,16 +215,16 @@ def execute(venue, orders, journal, stop_file=None, max_slippage=None):
             continue
         try:
             found = venue.find(order.pair, order.client_id)  # maybe a previous run sent it and died before writing the answer down
-        except Timeout:
+        except (Timeout, Rejected):
             out[order.client_id] = "unknown"
-            journal.add(client_id=order.client_id, pair=order.pair, outcome="unknown", why="the exchange could not be asked: nothing was sent")
+            journal.add(client_id=order.client_id, pair=order.pair, side=order.side, units=order.units, expected=order.expected_price, outcome="unknown", why="the exchange could not be asked: nothing was sent")
             continue
         if found is not None:
             out[order.client_id] = "already_there"
             journal.add(client_id=order.client_id, pair=order.pair, outcome="already_there", status=found.get("status"))
             _record_fill(order, found, journal)
             continue
-        journal.add(client_id=order.client_id, pair=order.pair, side=order.side, units=order.units, outcome="about_to_send")
+        journal.add(client_id=order.client_id, pair=order.pair, side=order.side, units=order.units, expected=order.expected_price, outcome="about_to_send")
         try:
             venue.place(order)
         except Rejected as e:
@@ -253,14 +257,46 @@ def _settle(venue, order, journal, why):
     """Ask the exchange about an order, write what it says, and never send it again blindly."""
     try:
         found = venue.find(order.pair, order.client_id)
-    except Timeout:
+    except (Timeout, Rejected):
         found = None
     if found is None:
-        journal.add(client_id=order.client_id, pair=order.pair, outcome="unknown", why=why)
+        journal.add(client_id=order.client_id, pair=order.pair, side=order.side, units=order.units, expected=order.expected_price, outcome="unknown", why=why)
         return "unknown"
     filled = _record_fill(order, found, journal)
     journal.add(client_id=order.client_id, pair=order.pair, outcome="filled" if filled else "sent", status=found.get("status"), why=why)
     return "filled" if filled else "sent"
+
+
+def settle_pending(venue, journal, patience=3):
+    """Before anything new: ask the exchange about every order whose outcome is not known (a timeout, a crash between writing and sending).
+    Returns the pairs that still have one: nothing is sent on them. After `patience` answers of "never heard of it", the order is written off as not sent."""
+    last, asks = {}, {}
+    for r in journal.rows():
+        cid = r.get("client_id")
+        if cid is None or r.get("outcome") == "fill":
+            continue
+        last[cid] = r
+        if r.get("outcome") == "unknown":
+            asks[cid] = asks.get(cid, 0) + 1
+    blocked = set()
+    for cid, r in last.items():
+        if r.get("outcome") not in ("unknown", "about_to_send") or "side" not in r:
+            continue
+        order = Order(cid, r["pair"], r["side"], float(r["units"]), r["side"] == "sell", float(r.get("expected") or 0.0))
+        if _settle(venue, order, journal, "asked again before the next cycle") != "unknown":
+            continue
+        if asks.get(cid, 0) + 1 >= patience:
+            journal.add(client_id=cid, pair=order.pair, outcome="lost", why=f"the exchange did not know this id after {patience} questions: taken as not sent")
+        else:
+            blocked.add(order.pair)
+    return blocked
+
+
+def dust(venue, pair, units, price):
+    """Too little to sell: below one step, the minimum size or the minimum cost. It does not count as a trade (a coin left by rounding and fees)."""
+    rules = venue.rules(pair)
+    rounded = round_down(venue, pair, units)
+    return rounded <= 0 or rounded < (rules.get("min_units") or 0) or rounded * price < (rules.get("min_cost") or 0)
 
 
 def reconcile(intended, held):

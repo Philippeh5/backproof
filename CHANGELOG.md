@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.18.0
+- The 0.16.0 CI failed on Windows in one test of `form` (the test runner there has a terminal-like standard input); `form` now treats a failed question as an error with a message, and the tests no longer depend on a terminal. `v0.16.0` was never tagged.
+- `hyperopt -j N`: N candidates at once (Linux; the same seed and N give the same epochs). `convert-data`: csv to and from json, parquet, feather (extra `formats`).
+- Protections: `StoplossGuard`, `MaxDrawdown`, `CooldownPeriod`, `LowProfitPairs` from a `protections` property of the strategy; `--enable-protections` in backtest, validate and hyperopt, always on in paper and trade (docs/freqtrade-strategies.md).
+
+## 0.17.0 (published together with 0.18.0)
+Found by a fifth independent trial (all fixed, with tests):
+- A grain left by rounding and fees is no longer counted as an open trade (no zero-size sales, the slot is freed).
+- An order whose outcome is unknown is asked about at the start of the next cycle and blocks new orders on its pair; after three "never heard of it" it is written off.
+- `/forceexit` obeys STOP and unknown orders; `/stop` no longer ends the bot (`/start` resumes); `/balance` asks about a real pair; old Telegram messages are dropped before any command is answered.
+- A line torn by a crash no longer swallows the next journal record; the lock is never removed by another bot; a network error in a cycle is retried instead of stopping the bot.
+- Web form: no word can become an option (`--live`, `--dir`); wrong modes are 400, not 500; negative stakes and open trades are refused.
+- Strategies written the Freqtrade way run unchanged: `IStrategy` with `populate_indicators/entry_trend/exit_trend`, `enter_long`/`exit_long` columns,
+  `IntParameter`/`DecimalParameter`/`CategoricalParameter`/`BooleanParameter`, `startup_candle_count`; `from freqtrade.strategy import ...` works without Freqtrade
+  and `talib.abstract` (SMA, EMA, RSI, ATR, MACD, BBANDS) without TA-Lib. What is not run is refused by name (docs/freqtrade-strategies.md).
+
 ## 0.16.0
 - `backproof form backtest|hyperopt|trade|ai`: the same fields for the four modes, asked as questions in the terminal (`--print`, `--all`, `--no-ask`);
   the command is printed so it can be typed directly next time. A value follows what you typed, then the strategy, then `backproof.json` (docs/forms.md).

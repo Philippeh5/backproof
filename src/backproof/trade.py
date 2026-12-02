@@ -41,13 +41,20 @@ class Lock:
             if alive:
                 raise UsageError(f"another bot seems to be running in this directory (process {pid or '?'}); stop it, or delete {self.path} if none is")
             self.path.unlink(missing_ok=True)  # a leftover of a bot that died
-        handle = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            handle = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:  # another starter was faster
+            raise UsageError("another bot seems to be starting in this directory") from None
         os.write(handle, str(os.getpid()).encode())
         os.close(handle)
         return self
 
     def __exit__(self, *exc):
-        self.path.unlink(missing_ok=True)
+        try:
+            if self.path.read_text().strip() == str(os.getpid()):  # never remove the lock of another bot
+                self.path.unlink()
+        except OSError:
+            pass
 
 
 def started(path, last_bar):
@@ -92,7 +99,9 @@ def cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, stat
     begin = started(state, max(f.index[-1] for f in frames.values()))
     result = trades.run(frames, lambda p: instance(cls, params), rules, begin)
     book = live.Book(journal)
-    held = book.positions()
+    blocked = live.settle_pending(venue, journal)
+    prices = {p: venue.price(p) for p in pairs}
+    held = {p: u for p, u in book.positions().items() if p not in prices or not live.dust(venue, p, u, prices[p])}  # a few grains left by rounding are not a trade
     in_replay = {o["pair"] for o in result.open}
     wanted = {p: (result.wanted or {}).get(p, 0) for p in pairs}
     chased = [p for p in pairs if wanted[p] > 0 and p in in_replay and p not in held]  # the replay entered at an earlier bar: not chased now
@@ -107,8 +116,7 @@ def cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, stat
             if p not in held:
                 wanted[p] = 0
     bar = str(max(f.index[-1] for f in frames.values()))
-    prices = {p: venue.price(p) for p in pairs}
-    planned = live.plan(cls.__name__, bar, wanted, held, prices, limits, book.lost_today(), venue)
+    planned = live.plan(cls.__name__, bar, wanted, held, prices, limits, book.lost_today(), venue, blocked)
     for pair, why in planned.skipped:
         say(f"  not entering {pair}: {why}")
     for p in chased:
@@ -116,7 +124,7 @@ def cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, stat
     outcomes = live.execute(venue, planned.orders, journal, stop, max_slippage)
     for o in planned.orders:
         say(f"  {o.side} {o.units:g} {o.pair} at about {o.expected_price:g}: {outcomes[o.client_id]}")
-    held_after = live.Book(journal).positions()
+    held_after = {p: u for p, u in live.Book(journal).positions().items() if p not in prices or not live.dust(venue, p, u, prices[p])}
     odd = live.reconcile({p: 1 for p in in_replay}, held_after)
     journal.add(client_id=f"cycle-{bar}", outcome="cycle", bar=bar, wanted=wanted, orders=len(planned.orders), skipped=[list(s) for s in planned.skipped])
     return {"bar": bar, "orders": [o._asdict() for o in planned.orders], "outcomes": outcomes, "skipped": planned.skipped, "held": held_after, "differences": odd,
