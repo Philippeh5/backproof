@@ -1,6 +1,7 @@
 """The multi-pair backtest from the command line, and the refusals that keep Freqtrade-named attributes from being ignored."""
 import json
 import shutil
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -179,7 +180,7 @@ def test_hyperopt_is_reproducible_and_the_best_command_gives_the_same_result(pai
     _, two = hyperopt(pairs, "--holdout", "0", "--spaces", "buy", "roi", "stoploss")
     assert code == 0 and one["all"] == two["all"] and one["unseen"] and one["holdout_from"] is None
     best = one["best"]
-    shown = json.loads(run(pairs, "hyperopt-show", "--name", one["report"].split("/")[-1][:-5], "--json")[1])
+    shown = json.loads(run(pairs, "hyperopt-show", "--name", Path(one["report"]).stem, "--json")[1])
     import shlex
     args = shlex.split(shown["command"])[2:]  # after `backproof backtest`
     code, out = run(pairs, "backtest", *args, "--json")
@@ -225,7 +226,7 @@ def test_the_printed_command_reproduces_an_epoch_even_when_data_was_kept_out(pai
     import shlex
     code, found = hyperopt(pairs, "--spaces", "buy", "roi", "stoploss")
     assert code == 0 and found["holdout_from"] and found["timerange_of_the_search"].endswith(found["holdout_from"].replace("-", ""))
-    shown = json.loads(run(pairs, "hyperopt-show", "--name", found["report"].split("/")[-1][:-5], "--json")[1])
+    shown = json.loads(run(pairs, "hyperopt-show", "--name", Path(found["report"]).stem, "--json")[1])
     assert "--exchange binance" in shown["command"] and "--timerange" in shown["command"]
     again = json.loads(run(pairs, "backtest", *shlex.split(shown["command"])[2:], "--json")[1])
     assert again["closed_trades"] == found["best"]["trades"] and again["profit"] == pytest.approx(found["best"]["profit"])

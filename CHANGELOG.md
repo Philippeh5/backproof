@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.1
+- The efficient frontier and the portfolio weights use an exact solver: the iterative one failed on some platforms (found by the CI).
+- Tests no longer assume `/` in file paths, which broke them on Windows.
+
 ## 0.14.0
 - `validate --pairs ...`: the eight checks of `validate` on the multi-pair account (docs/backtesting.md).
 - `twelvedata` provider (stocks, ETFs, indices, forex, crypto) with your own key in `.env`; the web page never uses a source that needs a key.

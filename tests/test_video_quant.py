@@ -130,3 +130,21 @@ def test_the_frontier_reaches_the_best_asset_without_a_solver_failure():
     assert points[-1][2] == pytest.approx([0, 0, 1], abs=0.05) and points[0][2] == pytest.approx(frontier.minimum_variance(cov), abs=1e-4)
     free = frontier.frontier(mu, cov, 15, long_only=False)
     assert [p[1] for p in free] == sorted(p[1] for p in free) and all(abs(sum(p[2]) - 1) < 1e-6 for p in free)
+
+
+def test_the_long_only_solver_matches_brute_force_on_random_problems():
+    """An exact active-set solver must agree with a fine search over the simplex, for any covariance matrix."""
+    rng = np.random.default_rng(5)
+    for _ in range(30):
+        n = 3
+        m = rng.normal(0, 1, (n, n))
+        cov = m @ m.T + 0.05 * np.eye(n)
+        mu = rng.normal(0.1, 0.3, n)
+        w = frontier.minimum_variance(cov)
+        grid = np.array([[a / 40, b / 40, 1 - a / 40 - b / 40] for a in range(41) for b in range(41 - a)])
+        best = grid[np.argmin(np.einsum("ij,jk,ik->i", grid, cov, grid))]
+        assert w @ cov @ w <= best @ cov @ best + 1e-9 and w.min() >= -1e-12 and w.sum() == pytest.approx(1)
+        if (mu > 0).any():
+            t = frontier.tangency(mu, cov)
+            sharpe = lambda x: (x @ mu) / np.sqrt(x @ cov @ x)
+            assert sharpe(t) >= max(sharpe(g) for g in grid if g @ mu > 0) - 1e-6 and t.min() >= -1e-12
