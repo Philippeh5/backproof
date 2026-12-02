@@ -100,14 +100,14 @@ def test_parameters_become_strategy_parameters_with_a_grid_and_a_value():
     assert S().a.value == 4 and S.a.value == 4  # the class keeps its default: a search does not leak between runs
 
 
-@pytest.mark.parametrize("name", ["custom_stoploss", "custom_exit", "confirm_trade_entry", "leverage", "informative_pairs", "adjust_trade_position"])
+@pytest.mark.parametrize("name", ["confirm_trade_entry", "leverage", "adjust_trade_position", "custom_roi", "bot_start", "check_entry_timeout", "adjust_order_price"])
 def test_what_is_not_run_is_refused_by_name(name):
     cls = type("Bad", (IStrategy,), {name: lambda self, *a, **k: None})
     with pytest.raises(ValueError, match=name):
         cls()
 
 
-@pytest.mark.parametrize("setting", ["exit_profit_only", "ignore_roi_if_entry_signal", "use_custom_stoploss"])
+@pytest.mark.parametrize("setting", ["exit_profit_only", "ignore_roi_if_entry_signal"])
 def test_settings_that_are_not_run_are_refused(setting):
     with pytest.raises(ValueError, match=setting):
         type("Bad", (IStrategy,), {setting: True})()
@@ -213,3 +213,141 @@ class UsesTa(IStrategy):
     shutil.copy(tmp_path / "data" / "DEMO_A.csv", tmp_path / "data" / "BTCUSDT.csv")
     code, out = cli(tmp_path, "backtest", "-s", "UsesTa", "--pairs", "BTC/USDT", "--json")
     assert code == 0 and __import__("json").loads(out)["closed_trades"] > 5
+
+
+# ---- callbacks, tags, the pair in metadata ----
+def hl_frame(rows):
+    """rows: (open, high, low, close)"""
+    idx = pd.date_range("2024-01-01", periods=len(rows), freq="D")
+    a = np.array(rows, float)
+    return pd.DataFrame({"open": a[:, 0], "high": a[:, 1], "low": a[:, 2], "close": a[:, 3], "volume": 1.0}, index=idx)
+
+
+def run_rows(cls, rows):
+    rules = trades.exit_rules(cls(), 100.0, 1, 1000.0, 0.0, 0.0)
+    return trades.run({"A/B": hl_frame(rows)}, lambda p: cls(), rules)
+
+
+def test_custom_stoploss_tightens_inside_the_bar_and_never_loosens():
+    class S(Signals):
+        ENTER = (0,)
+        stoploss = -0.5
+        use_custom_stoploss = True
+        asked = []
+
+        def custom_stoploss(self, pair, trade, current_time, current_rate, current_profit, after_fill, **kwargs):
+            S.asked.append((pair, round(current_rate, 4), round(current_profit, 4), trade.pair, trade.open_rate))
+            return -0.05 if current_profit > 0.1 else -0.2  # 5% below the rate once up 10%, else 20%
+    rows = [(10, 10, 10, 10), (10, 10, 10, 10), (12, 12.4, 11.9, 12.2), (12.2, 12.3, 11.0, 11.2), (11, 11, 11, 11)]
+    result = run_rows(S, rows)
+    # bar 1: entry at 10; bar 2 opens at 12 (+20%): stop 12*0.95 = 11.4 and it holds (low 11.9); bar 3 opens 12.2: stop 11.59, low 11.0 hits it
+    t = result.trades[0]
+    assert t.reason == "trailing_stop_loss" and t.exit == pytest.approx(11.59) and t.left == pd.Timestamp("2024-01-04")
+    assert S.asked[0][0] == "A/B" and S.asked[0][1] == 10.0
+
+
+def test_a_custom_stop_never_moves_down():
+    class S(Signals):
+        ENTER = (0,)
+        stoploss = None
+        use_custom_stoploss = True
+        calls = 0
+
+        def custom_stoploss(self, pair, trade, current_time, current_rate, current_profit, after_fill, **kwargs):
+            S.calls += 1
+            return -0.05 if S.calls == 1 else -0.50  # asks for a far wider stop later: ignored
+    rows = [(10, 10, 10, 10), (10, 10, 10, 10), (10, 10, 10, 10), (10, 10, 9.0, 9.2), (9, 9, 9, 9)]
+    t = run_rows(S, rows).trades[0]
+    assert t.exit == pytest.approx(9.5) and t.reason == "stop_loss"
+
+
+def test_custom_exit_leaves_at_the_next_open_with_the_reason_given():
+    class S(Signals):
+        ENTER = (0,)
+
+        def custom_exit(self, pair, trade, current_time, current_rate, current_profit, **kwargs):
+            return "target_reached" if current_profit >= 0.1 else None
+    rows = [(10, 10, 10, 10), (10, 10, 10, 10), (10, 11.2, 10, 11.1), (11.3, 11.4, 11.2, 11.3), (11.5, 11.5, 11.5, 11.5)]
+    t = run_rows(S, rows).trades[0]
+    assert t.reason == "target_reached" and t.exit == 11.3 and t.left == pd.Timestamp("2024-01-04")  # seen at the close of bar 2, left at the open of bar 3
+
+
+def test_tags_are_carried_to_the_trade_and_the_pair_is_in_the_metadata():
+    seen = []
+
+    class S(IStrategy):
+        stoploss = -0.5
+
+        def populate_indicators(self, dataframe, metadata):
+            seen.append(metadata["pair"])
+            return dataframe
+
+        def populate_entry_trend(self, dataframe, metadata):
+            dataframe.loc[dataframe.index == 1, ["enter_long", "enter_tag"]] = [1, "dip"]
+            return dataframe
+
+        def populate_exit_trend(self, dataframe, metadata):
+            dataframe.loc[dataframe.index == 3, ["exit_long", "exit_tag"]] = [1, "rsi_high"]
+            return dataframe
+    result = run_rows(S, [(10, 10, 10, 10)] * 6)
+    t = result.trades[0]
+    assert (t.enter_tag, t.exit_tag, t.reason) == ("dip", "rsi_high", "exit_signal") and seen == ["A/B"]
+    assert trades.by_tag(result.trades)[0]["enter_tag"] == "dip"
+
+
+def test_use_custom_stoploss_without_the_method_is_refused():
+    with pytest.raises(ValueError, match="custom_stoploss method"):
+        type("Bad", (IStrategy,), {"use_custom_stoploss": True})()
+
+
+# ---- informative pairs ----
+def test_merge_informative_pair_shows_only_finished_candles():
+    from backproof.freqtrade_compat import merge_informative_pair
+    main = pd.DataFrame({"date": pd.date_range("2024-01-01", periods=8, freq="h"), "close": range(8)})
+    slow = pd.DataFrame({"date": pd.date_range("2024-01-01", periods=2, freq="4h"), "close": [100.0, 200.0]})
+    out = merge_informative_pair(main, slow, "1h", "4h")
+    got = dict(zip(out["date"].dt.hour, out["close_4h"]))
+    assert np.isnan(got[0]) and np.isnan(got[3])  # the first 4h candle is not finished before 04:00
+    assert got[4] == 100.0 and got[7] == 100.0 and "date_4h" in out.columns  # visible from the hour it closed, until the next one closes
+    assert got[4] == 100.0 and len(out) == 8
+    exact = merge_informative_pair(main, slow, "1h", "4h", ffill=False)
+    assert exact["close_4h"].notna().sum() == 1  # only the row of the closing hour
+
+
+def test_informative_decorator_and_dp_give_a_causal_second_timeframe(tmp_path):
+    import shutil
+    from test_cli import run as cli
+    create(tmp_path)
+    idx = pd.date_range("2024-01-01", periods=24 * 40, freq="h", name="date")
+    rng = np.random.default_rng(5)
+    close = 100 * np.exp(np.cumsum(rng.normal(0, 0.003, len(idx))))
+    opening = np.r_[close[0], close[:-1]]
+    one = pd.DataFrame({"open": opening, "high": np.maximum(opening, close) * 1.002, "low": np.minimum(opening, close) * 0.998, "close": close, "volume": 1.0}, index=idx)
+    day = one.resample("1D").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+    for name, frame_ in (("BTCUSDT-1h", one), ("BTCUSDT", day)):
+        frame_.to_csv(tmp_path / "data" / f"{name}.csv")
+    (tmp_path / "strategies" / "Multi.py").write_text('''from freqtrade.strategy import IStrategy, informative
+
+
+class Multi(IStrategy):
+    timeframe = "1h"
+    stoploss = -0.3
+
+    @informative("1d")
+    def populate_indicators_1d(self, dataframe, metadata):
+        dataframe["up"] = (dataframe["close"] > dataframe["open"]).astype(int)
+        return dataframe
+
+    def populate_entry_trend(self, dataframe, metadata):
+        dataframe.loc[(dataframe["up_1d"] == 1) & (dataframe["close"] > dataframe["open"]), "enter_long"] = 1
+        return dataframe
+
+    def populate_exit_trend(self, dataframe, metadata):
+        dataframe.loc[dataframe["up_1d"] == 0, "exit_long"] = 1
+        return dataframe
+''')
+    code, out = cli(tmp_path, "backtest", "-s", "Multi", "--pairs", "BTC/USDT", "--json")
+    assert code == 0, out
+    assert __import__("json").loads(out)["closed_trades"] > 3
+    code, out = cli(tmp_path, "validate", "-s", "Multi", "--pairs", "BTC/USDT", "--json")
+    assert __import__("json").loads(out)["checks"][0]["status"] == "pass"  # the look-ahead check passes: only finished daily candles are used

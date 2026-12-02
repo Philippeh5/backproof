@@ -91,9 +91,15 @@ def cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, stat
         say("STOP file present: nothing is sent")
         return {"halted": True}
     exchange = "binance"
+    from backproof import freqtrade_compat
+    freqtrade_compat.set_context(lambda p, tf: data.load(ws, ids.stem(exchange, p, tf)), timeframe, pairs)
     if refresh:
         first = (at - pd.Timedelta(days=30)).floor("D")
         download.run(ws, exchange, pairs, [timeframe], first=first, last=None, say=lambda text: None)
+        probe = instance(cls, params)
+        for other, tf in sorted(getattr(probe, "needed_data", lambda ps: ())(pairs)):  # tables read through self.dp or @informative
+            if (other, tf) != (other, timeframe) or other not in pairs:
+                download.run(ws, exchange, [other], [tf], first=first, last=None, say=lambda text: None)
     frames = {p: data.load(ws, ids.stem(exchange, p, timeframe)) for p in pairs}
     check_fresh(frames, timeframe, max_age, at)
     begin = started(state, max(f.index[-1] for f in frames.values()))

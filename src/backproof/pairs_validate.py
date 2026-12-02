@@ -60,7 +60,7 @@ def validate(cls, params, frames, rules, start, config):
     # causality: the decisions of every pair
     flawed = None
     for pair in pairs:
-        found = trades.causality(lambda: cls(**params), frames[pair], config, np.random.default_rng(config["seed"]))
+        found = trades.causality(lambda pair=pair: trades._named(cls(**params), pair), frames[pair], config, np.random.default_rng(config["seed"]))
         if found["status"] == "fail":
             flawed = check("causality", "fail", f"{pair}: {found['summary']}")
             break
@@ -81,7 +81,7 @@ def validate(cls, params, frames, rules, start, config):
             checks.append(check("costs", "pass", f"still profitable with doubled costs ({values['x2']:+.1%}, {values['x1']:+.1%} as configured)", returns=values))
         checks.append(check("fill_detail", "n/a", "stops and targets are tested stop first inside a bar; finer data is not used with several pairs"))
         # random timing
-        answers = {p: trades.decisions(cls(**params), frames[p]) for p in pairs}
+        answers = {p: trades.decisions(trades._named(cls(**params), p), frames[p]) for p in pairs}
         if all(np.ptp(a) == 0 for a in answers.values()):
             checks.append(check("random_timing", "fail", "the positions never change: there is no timing to tell apart from luck"))
         else:

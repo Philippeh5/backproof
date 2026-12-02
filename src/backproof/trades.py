@@ -6,11 +6,12 @@ import numpy as np
 import pandas as pd
 
 from backproof import engine, protections
+from backproof import freqtrade_compat as compat
 from backproof.engine import Bar
 from backproof.workspace import UsageError
 
 Settings = namedtuple("Settings", "cash fee slippage max_open stake roi stoploss trailing positive offset only_offset protections", defaults=((),))
-Trade = namedtuple("Trade", "pair side entered left entry exit units stake fees profit ratio reason minutes")
+Trade = namedtuple("Trade", "pair side entered left entry exit units stake fees profit ratio reason minutes enter_tag exit_tag", defaults=(None, None))
 Result = namedtuple("Result", "trades open equity skipped start_point wanted", defaults=(None,))
 EXIT_ATTRIBUTES = ("stoploss", "minimal_roi", "trailing_stop", "trailing_stop_positive", "trailing_stop_positive_offset", "trailing_only_offset_is_reached")
 MAX_CELLS = 5_000_000
@@ -61,6 +62,9 @@ def inside_bar(trade, bar, minutes, rules):
     """(price, reason) if the trade ends inside this bar, else None."""
     s, entry = trade["side"], trade["entry"]
     stop, why = trail_level(s, entry, trade["ref"], rules) if rules.stoploss is not None else (None, None)
+    custom = trade.get("cstop")
+    if custom is not None and (stop is None or (custom > stop if s > 0 else custom < stop)):  # a custom stop only ever tightens
+        stop, why = custom, ("trailing_stop_loss" if s * (custom / entry - 1) > 0 else "stop_loss")
     want = required_roi(rules.roi, minutes)
     target = None if want is None else entry * (1 + s * want)
     opening, high, low = bar[0], bar[1], bar[2]
@@ -89,7 +93,9 @@ def run(frames, make, rules, start=None):
     at = {p: frames[p].index.get_indexer(union) for p in pairs}
     strategies = {p: make(p) for p in pairs}
     for p in pairs:
+        strategies[p].pair = p  # `metadata["pair"]` of a Freqtrade-style strategy
         strategies[p].prepare(frames[p].copy())
+    tags = {p: (None, None) for p in pairs}  # (enter_tag, exit_tag) of the last decision
     step_ = pd.Series(union).diff().median() if len(union) > 1 else pd.Timedelta(days=1)
     locked, locked_all = {}, None  # protections: pair -> until, and all pairs -> until
     cash, held, wanted, trades = rules.cash, {}, {p: 0 for p in pairs}, []
@@ -97,7 +103,7 @@ def run(frames, make, rules, start=None):
     last, skipped, equity, active_from = {}, {"no_slot": 0, "no_cash": 0, "protected": 0}, {}, None
     start = None if start is None else pd.Timestamp(start)
 
-    def close(p, level, why, date):
+    def close(p, level, why, date, exit_tag=None):
         nonlocal cash, locked_all
         t = held.pop(p)
         fill = level * (1 - t["side"] * rules.slippage)
@@ -106,7 +112,7 @@ def run(frames, make, rules, start=None):
         cash += value - fee
         profit = value - fee - t["stake"] - t["fee"]
         trades.append(Trade(p, t["side"], t["date"], date, t["entry"], fill, t["units"], t["stake"], t["fee"] + fee, profit, profit / t["stake"], why,
-                            int((date - t["date"]) / pd.Timedelta(minutes=1))))
+                            int((date - t["date"]) / pd.Timedelta(minutes=1)), t.get("tag"), exit_tag if why == "exit_signal" else None))
         if rules.protections:
             for pair_, until in protections.locks(rules.protections, trades, trades[-1], step_, union[0]):
                 if pair_ is None:
@@ -121,8 +127,10 @@ def run(frames, make, rules, start=None):
         present = [p for p in pairs if at[p][i] >= 0]
         if live:
             for p in present:  # 1. exits asked at the previous close, then entries, pair by pair
-                if p in held and wanted[p] != held[p]["side"]:
-                    close(p, values[p][at[p][i]][0], "exit_signal", date)
+                if p in held and held[p].get("force"):
+                    close(p, values[p][at[p][i]][0], held[p]["force"], date)
+                elif p in held and wanted[p] != held[p]["side"]:
+                    close(p, values[p][at[p][i]][0], "exit_signal", date, tags[p][1])
             for p in present:
                 if p in held or wanted[p] == 0 or not fresh[p]:
                     continue
@@ -140,14 +148,24 @@ def run(frames, make, rules, start=None):
                     continue
                 fee = stake * rules.fee
                 cash -= stake + fee
-                held[p] = {"side": side, "entry": fill, "units": stake / fill, "stake": stake, "fee": fee, "date": date, "ref": fill}
+                held[p] = {"side": side, "entry": fill, "units": stake / fill, "stake": stake, "fee": fee, "date": date, "ref": fill, "tag": tags[p][0], "hi": fill, "lo": fill, "cstop": None}
             for p in [q for q in present if q in held]:  # 2. inside the bar
                 t, bar = held[p], values[p][at[p][i]]
+                if getattr(strategies[p], "use_custom_stoploss", False):  # called at the open of the bar; the new level applies inside this bar and only tightens
+                    wish = strategies[p].custom_stoploss(p, compat.TradeView(p, t, date), date, bar[0], t["side"] * (bar[0] / t["entry"] - 1), False)
+                    if wish is not None and np.isfinite(wish):
+                        level = bar[0] * (1 + t["side"] * float(wish))
+                        t["cstop"] = level if t["cstop"] is None else (max(t["cstop"], level) if t["side"] > 0 else min(t["cstop"], level))
                 found = inside_bar(t, bar, int((date - t["date"]) / pd.Timedelta(minutes=1)), rules)
                 if found:
                     close(p, found[0], found[1], date)
                 else:
                     t["ref"] = max(t["ref"], bar[1]) if t["side"] > 0 else min(t["ref"], bar[2])  # used from the next bar on
+                    t["hi"], t["lo"] = max(t["hi"], bar[1]), min(t["lo"], bar[2])
+                    if hasattr(strategies[p], "custom_exit"):  # looked at the close of the bar; the exit is at the next open, like a signal
+                        why = strategies[p].custom_exit(p, compat.TradeView(p, t, date), date, bar[3], t["side"] * (bar[3] / t["entry"] - 1))
+                        if why:
+                            t["force"] = why if isinstance(why, str) else "custom_exit"
         for p in present:
             last[p] = values[p][at[p][i]][3]
         if live:  # 3. valued at the close
@@ -157,6 +175,7 @@ def run(frames, make, rules, start=None):
             answer = strategies[p].on_bar(Bar(date, *row))
             wanted[p] = int(np.sign(answer)) if live and answer is not None and np.isfinite(answer) else 0
             fresh[p] = getattr(strategies[p], "entry_event", True) is not False
+            tags[p] = (getattr(strategies[p], "enter_tag_now", None), getattr(strategies[p], "exit_tag_now", None))
     if not equity:
         raise UsageError("no bar in the period asked for")
     series = pd.Series(equity)
@@ -196,6 +215,16 @@ def by_reason(trades):
             for r, ts in sorted(out.items())]
 
 
+def by_tag(trades):
+    """Closed trades grouped by the entry tag and the exit tag of the strategy; empty when it uses none."""
+    out = {}
+    for t in trades:
+        if t.enter_tag or t.exit_tag:
+            out.setdefault((t.enter_tag or "—", t.exit_tag or "—"), []).append(t)
+    return [{"enter_tag": e, "exit_tag": x, "trades": len(ts), "profit": float(sum(t.profit for t in ts)), "win_rate": float(np.mean([t.profit > 0 for t in ts]))}
+            for (e, x), ts in sorted(out.items())]
+
+
 def breakdown(trades, how):
     """Closed profit per day, week or month of the exit."""
     if not trades:
@@ -231,11 +260,16 @@ def causality(make, frame, config, rng):
     return check("causality", "pass", f"decisions never depended on later data ({len(cuts)} cut points)")
 
 
+def _named(strategy, pair):
+    strategy.pair = pair
+    return strategy
+
+
 def causality_all(make, frames, config):
     """The look-ahead check on the decisions of every pair; the first pair that fails is named."""
     from backproof.validate import check
     for pair, frame in frames.items():
-        found = causality(make, frame, config, np.random.default_rng(config["seed"]))
+        found = causality(lambda pair=pair: _named(make(), pair), frame, config, np.random.default_rng(config["seed"]))
         if found["status"] == "fail":
             return check("causality", "fail", f"{pair}: {found['summary']}")
     return check("causality", "pass", f"decisions of {len(frames)} pair(s) never depended on later data")

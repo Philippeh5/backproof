@@ -129,3 +129,11 @@ def test_convert_data_round_trips_csv_through_json_without_changing_a_value(tmp_
     arrow = pytest.importorskip("pyarrow")
     code, out = cli(tmp_path, "convert-data", "--format-to", "parquet", "--pairs", "DEMO_A", "--json")
     assert code == 0 and (tmp_path / "data" / "DEMO_A.parquet").is_file()
+
+
+def test_convert_data_leaves_the_options_file_alone(tmp_path):
+    from test_cli import run as cli
+    from backproof.workspace import create
+    create(tmp_path)
+    code, out = cli(tmp_path, "convert-data", "--format-to", "json", "--json")  # no --pairs: every price file, but not demo_options.csv
+    assert code == 0 and "demo_options" not in __import__("json").loads(out)["converted"]

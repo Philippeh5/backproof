@@ -313,6 +313,8 @@ def load_pairs(a, ws, cls, params):
     probe = instance(cls, params)
     timeframe = a.timeframe or probe.timeframe or ws.config["timeframe"]
     ids.step(timeframe)
+    from backproof import freqtrade_compat
+    freqtrade_compat.set_context(lambda p, tf: data.load(ws, ids.stem(exchange, ids.check_pair(p), tf)), timeframe, pairs)
     first, last = download.window(timerange=a.timerange, timeframe=timeframe) if a.timerange else (None, None)
     frames = {}
     for pair in pairs:
@@ -349,6 +351,7 @@ def pairs_backtest(a, ws, cls, params):
     metrics = engine.metrics(result.equity, periods)
     closed = trades.trade_stats(result.trades)
     per_pair, reasons = trades.by_pair(result.trades, frames, first), trades.by_reason(result.trades)
+    tagged = trades.by_tag(result.trades)
     splits = {how: trades.breakdown(result.trades, how) for how in a.breakdown or []}
     shorts = sum(t.side < 0 for t in result.trades) + sum(o["side"] < 0 for o in result.open)
     key = key_for(ws, a, f"backtest_{cls.__name__}_{len(pairs)}pairs_{timeframe}")
@@ -370,7 +373,7 @@ def pairs_backtest(a, ws, cls, params):
                         "trailing_only_offset_is_reached": probe.trailing_only_offset_is_reached},
            "metrics": metrics, **closed, "skipped_entries": result.skipped, "open_trades": result.open, "per_pair": per_pair, "by_reason": reasons,
            "breakdown": splits, "causality": judged, "valid": judged["status"] != "fail", "uses_shorts": bool(shorts),
-           "trades": [t._asdict() for t in result.trades[:5000]], "trades_truncated": len(result.trades) > 5000, "trades_file": exported,
+           "tags": tagged, "trades": [t._asdict() for t in result.trades[:5000]], "trades_truncated": len(result.trades) > 5000, "trades_file": exported,
            "plot": charts.picture(ws, key, graphs)}
     out["trades"] = [{k: (str(v) if isinstance(v, pd.Timestamp) else v) for k, v in t.items()} for t in out["trades"]]
     out["open_trades"] = [{k: (str(v) if isinstance(v, pd.Timestamp) else v) for k, v in t.items()} for t in result.open]
@@ -387,6 +390,7 @@ def pairs_backtest(a, ws, cls, params):
             + "\n\n" + report.table(["Pair", "Closed", "Won", "Profit", "Market"],
                                       [(r["pair"], r["closed_trades"], report.ratio(r["win_rate"], ".0%"), f"{r['profit']:+,.2f}", report.percent(r["market"]) if r["market"] is not None else "—") for r in per_pair])
             + ("\n\n" + report.table(["Left by", "Trades", "Won", "Profit"], [(r["reason"], r["trades"], f"{r['win_rate']:.0%}", f"{r['profit']:+,.2f}") for r in reasons]) if reasons else "")
+            + ("\n\n" + report.table(["Entry tag", "Exit tag", "Trades", "Won", "Profit"], [(r["enter_tag"], r["exit_tag"], r["trades"], f"{r['win_rate']:.0%}", f"{r['profit']:+,.2f}") for r in tagged]) if tagged else "")
             + "".join(f"\n\nBy {how}:\n\n" + report.table(["Period", "Trades", "Profit"], [(r["period"], r["trades"], f"{r['profit']:+,.2f}") for r in rows])
                       for how, rows in splits.items())
             + f"\n\nLook-ahead check: {judged['summary']}"
@@ -1374,7 +1378,7 @@ def convert_data(a, ws):
         raise UsageError("--format-from and --format-to are the same")
     done, skipped = [], []
     for path in sorted(ws.data.glob(f"*.{a.format_from}")):
-        if path.stem.startswith("deribit_") or (a.pairs and not any(re.fullmatch(p, path.stem) or p == path.stem for p in a.pairs)):
+        if path.stem.startswith("deribit_") or path.stem.endswith("_options") or (a.pairs and not any(re.fullmatch(p, path.stem) or p == path.stem for p in a.pairs)):
             continue
         target = path.with_suffix("." + a.format_to)
         if target.exists() and not a.overwrite:

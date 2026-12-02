@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.0
+- `@informative`, `informative_pairs()`, `self.dp`, `merge_informative_pair` (multi-timeframe and cross-pair strategies); live `trade` refreshes those tables too.
+- Freqtrade callbacks `custom_stoploss` (with `use_custom_stoploss`) and `custom_exit` run, with a `trade` object; `enter_tag` / `exit_tag` are kept on each trade (export, report table, JSON); `metadata["pair"]` is filled (docs/freqtrade-strategies.md).
+
+## 0.18.1 (published inside 0.19.0)
+- A strategy that defines `custom_roi`, `bot_start`, `check_entry_timeout`, `check_exit_timeout`, `adjust_order_price`, `adjust_entry_price`, `adjust_exit_price` or `plot_annotations` is refused by name (it ran with the callback ignored).
+- `convert-data` leaves the options file alone.
+
 ## 0.18.0
 - The 0.16.0 CI failed on Windows in one test of `form` (the test runner there has a terminal-like standard input); `form` now treats a failed question as an error with a message, and the tests no longer depend on a terminal. `v0.16.0` was never tagged.
 - `hyperopt -j N`: N candidates at once (Linux; the same seed and N give the same epochs). `convert-data`: csv to and from json, parquet, feather (extra `formats`).
