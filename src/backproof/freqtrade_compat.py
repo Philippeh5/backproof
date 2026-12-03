@@ -14,8 +14,7 @@ import pandas as pd
 
 from backproof.strategy import Strategy
 
-REFUSED_METHODS = ("custom_stake_amount", "custom_entry_price", "custom_exit_price", "confirm_trade_entry",
-                   "confirm_trade_exit", "adjust_trade_position", "leverage", "bot_loop_start", "bot_start", "order_filled", "custom_roi",
+REFUSED_METHODS = ("custom_entry_price", "custom_exit_price", "leverage", "bot_loop_start", "bot_start", "order_filled", "custom_roi",
                    "check_entry_timeout", "check_exit_timeout", "adjust_order_price", "adjust_entry_price", "adjust_exit_price", "plot_annotations")
 
 
@@ -80,6 +79,11 @@ class Parameter:
     def candidates(self):
         raise NotImplementedError
 
+    @property
+    def range(self):
+        """The values a search may try (Freqtrade's `.range`, for strategies written to compute their indicators for every value)."""
+        return self.candidates() if self.optimize else [self.value]
+
     def copy(self, value):
         other = type(self).__new__(type(self))
         other.__dict__.update(self.__dict__)
@@ -123,6 +127,16 @@ class CategoricalParameter(Parameter):
         return list(self.categories)
 
 
+class RealParameter(DecimalParameter):
+    """A decimal range without a fixed number of decimals."""
+
+    def __init__(self, low, high=None, *, default=None, **kw):
+        super().__init__(low, high, default=default, decimals=8, **kw)
+
+    def candidates(self):
+        return sorted({round(float(v), 6) for v in np.linspace(self.low, self.high, 9)} | {self.default})
+
+
 class BooleanParameter(CategoricalParameter):
     kind = bool
 
@@ -143,7 +157,7 @@ class TradeView:
         self.stake_amount, self.amount, self.enter_tag = t["stake"], t["units"], t.get("tag")
         self.max_rate, self.min_rate = t.get("hi", t["entry"]), t.get("lo", t["entry"])
         self.stop_loss = t.get("cstop")
-        self.nr_of_successful_entries, self.nr_of_successful_exits, self.is_open = 1, 0, True
+        self.nr_of_successful_entries, self.nr_of_successful_exits, self.is_open = 1 + t.get("adds", 0), t.get("cuts", 0), True
         self.trade_duration = int((now - t["date"]) / pd.Timedelta(minutes=1))
         self._side = t["side"]
 
@@ -160,6 +174,8 @@ class IStrategy(Strategy):
     startup_candle_count = 0
     process_only_new_candles = True
     use_exit_signal = True
+    position_adjustment_enable = False  # adjust_trade_position(...) then adds to (positive stake) or cuts (negative stake) an open trade
+    max_entry_position_adjustment = -1
     exit_profit_only = False
     ignore_roi_if_entry_signal = False
     use_custom_stoploss = False
@@ -173,7 +189,8 @@ class IStrategy(Strategy):
         found = {n: v for n, v in vars(cls).items() if isinstance(v, Parameter)}
         if found:
             cls.params = {**cls.params, **{n: v.default for n, v in found.items()}}
-            cls.grid = {**cls.grid, **{n: v.candidates() for n, v in found.items() if v.optimize and v.space in ("buy", "sell", "enter", "exit")}}
+            cls.grid = {**cls.grid, **{n: v.candidates() for n, v in found.items() if v.optimize and v.space in ("buy", "sell", "enter", "exit", "protection")}}
+            cls.param_spaces = {**getattr(cls, "param_spaces", {}), **{n: v.space for n, v in found.items()}}
 
     @property
     def dp(self):
@@ -288,7 +305,7 @@ def install_shim():
         pass
     top, strat = types.ModuleType("freqtrade"), types.ModuleType("freqtrade.strategy")
     top._backproof = True
-    for name in ("IStrategy", "IntParameter", "DecimalParameter", "CategoricalParameter", "BooleanParameter", "Parameter", "informative", "merge_informative_pair"):
+    for name in ("IStrategy", "IntParameter", "DecimalParameter", "CategoricalParameter", "BooleanParameter", "RealParameter", "Parameter", "informative", "merge_informative_pair"):
         setattr(strat, name, globals()[name])
     top.strategy = strat
     sys.modules["freqtrade"], sys.modules["freqtrade.strategy"] = top, strat

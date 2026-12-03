@@ -193,7 +193,7 @@ def test_secrets_are_refused_in_the_settings_file(tmp_path, setting):
         Workspace(tmp_path)
 
 
-@pytest.mark.parametrize("setting", [{"trading_mode": "futures"}, {"pairlists": []}, {"dry_run": False}, {"freqai": {}}, {"telegram": {}}])
+@pytest.mark.parametrize("setting", [{"trading_mode": "futures"}, {"dry_run": False}, {"freqai": {}}, {"telegram": {}}])
 def test_freqtrade_settings_that_do_nothing_yet_are_refused_by_name(tmp_path, setting):
     create(tmp_path)
     config = json.loads((tmp_path / "backproof.json").read_text())

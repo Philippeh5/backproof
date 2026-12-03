@@ -14,8 +14,9 @@ from backproof import engine, trades
 from backproof.quant import stats
 from backproof.workspace import UsageError
 
-SPACES = ("default", "all", "buy", "roi", "stoploss", "trailing")
-DEFAULT_SPACES = ("buy", "roi", "stoploss")
+SPACES = ("default", "all", "buy", "sell", "enter", "exit", "roi", "stoploss", "trailing", "protection", "trades")
+DEFAULT_SPACES = ("buy", "sell", "roi", "stoploss", "trailing")  # as in Freqtrade: all but protection and trades
+ALIASES = {"enter": "buy", "exit": "sell"}
 LOSSES = {
     "OnlyProfitHyperOptLoss": "minus the profit in money",
     "SharpeHyperOptLoss": "minus the Sharpe ratio of the account",
@@ -23,7 +24,14 @@ LOSSES = {
     "CalmarHyperOptLoss": "minus the Calmar ratio (growth per year over the worst fall)",
     "MaxDrawDownHyperOptLoss": "the worst fall of the account, as a fraction",
     "ProfitDrawDownHyperOptLoss": "minus the return divided by (the worst fall + 1%)",
+    "SharpeHyperOptLossDaily": "minus the Sharpe ratio of the daily returns of the account",
+    "SortinoHyperOptLossDaily": "minus the Sortino ratio of the daily returns of the account",
+    "ShortTradeDurHyperOptLoss": "minus the sum of the profit ratios of the trades divided by (their average days + 1): favours short, profitable trades",
+    "MaxDrawDownRelativeHyperOptLoss": "minus the return times (1 minus the worst fall)",
+    "MaxDrawDownPerPairHyperOptLoss": "the worst fall, in a pair, of the cumulative closed profit as a fraction of the cash",
+    "MultiMetricHyperOptLoss": "minus (Sharpe + half the Calmar + half of the profit factor above 1)",
 }
+# The names are Freqtrade's; the formulas of the last six are ours, written from their one-line descriptions: figures will not match Freqtrade's.
 LARGE = 1e6
 Epoch = namedtuple("Epoch", "number params exits loss trades profit sharpe max_drawdown")
 
@@ -32,22 +40,55 @@ def expand_spaces(spaces):
     names = list(spaces or ["default"])
     bad = [s for s in names if s not in SPACES]
     if bad:
-        raise UsageError(f"unknown space {', '.join(bad)}: {', '.join(SPACES)}. Spaces such as sell, enter, exit, protection and trades are not supported yet")
+        raise UsageError(f"unknown space {', '.join(bad)}: {', '.join(SPACES)}")
     out = set()
     for s in names:
-        out |= set(DEFAULT_SPACES) if s == "default" else {"buy", "roi", "stoploss", "trailing"} if s == "all" else {s}
+        out |= set(DEFAULT_SPACES) if s == "default" else (set(DEFAULT_SPACES) | {"protection", "trades"}) if s == "all" else {ALIASES.get(s, s)}
     return sorted(out)
 
 
-def loss_of(name, result, rules, periods, trades_wanted):
+class HyperOptLoss:
+    """A loss of your own: a subclass in a file of `strategies/`, its class name given to `--hyperopt-loss`.
+    `loss(trades, equity, metrics, stats)` returns a number, smaller is better: `trades` are the closed trades (pair, profit, ratio, minutes...), `equity` the account
+    by date, `metrics` the figures of `engine.metrics`, `stats` the figures of the trades. It is called only when there were enough trades."""
+
+    def loss(self, trades, equity, metrics, stats):
+        raise NotImplementedError
+
+
+def _daily(equity):
+    day = equity.copy()
+    day.index = day.index.normalize()
+    return day.groupby(level=0).last()
+
+
+def loss_of(name, result, rules, periods, trades_wanted, custom=None):
     """Smaller is better. A run with fewer trades than wanted is worse than any run with enough."""
-    if name not in LOSSES:
-        raise UsageError(f"unknown loss {name!r}: {', '.join(LOSSES)}")
+    if name not in LOSSES and name not in (custom or {}):
+        raise UsageError(f"unknown loss {name!r}: {', '.join(list(LOSSES) + list(custom or {}))}")
     stat = trades.trade_stats(result.trades)
     if stat["closed_trades"] < trades_wanted:
         return LARGE - stat["closed_trades"], stat, None
     m = engine.metrics(result.equity, periods)
     drawdown = abs(m["max_drawdown"])
+    if custom and name in custom:
+        return float(custom[name].loss(result.trades, result.equity, m, stat)), stat, m
+    if name in ("SharpeHyperOptLossDaily", "SortinoHyperOptLossDaily"):
+        daily = engine.metrics(_daily(result.equity), 365.25)
+        return float(-(daily["sharpe"] if name.startswith("Sharpe") else daily["sortino"])), stat, m
+    if name == "ShortTradeDurHyperOptLoss":
+        days = float(np.mean([t.minutes for t in result.trades])) / 1440.0
+        return float(-sum(t.ratio for t in result.trades) / (days + 1.0)), stat, m
+    if name == "MaxDrawDownRelativeHyperOptLoss":
+        return float(-(m["return"] * (1 - drawdown))), stat, m
+    if name == "MaxDrawDownPerPairHyperOptLoss":
+        worst = 0.0
+        for pair in {t.pair for t in result.trades}:
+            curve = np.cumsum([t.profit for t in sorted((t for t in result.trades if t.pair == pair), key=lambda t: t.left)]) / rules.cash
+            worst = max(worst, float(np.max(np.maximum.accumulate(np.r_[0.0, curve])[1:] - curve)))
+        return worst, stat, m
+    if name == "MultiMetricHyperOptLoss":
+        return float(-(m["sharpe"] + 0.5 * (m["calmar"] or 0.0) + 0.5 * max((stat["profit_factor"] or 1.0) - 1.0, 0.0))), stat, m
     value = {"OnlyProfitHyperOptLoss": -stat["profit"], "SharpeHyperOptLoss": -m["sharpe"], "SortinoHyperOptLoss": -m["sortino"],
              "CalmarHyperOptLoss": -(m["calmar"] or 0.0), "MaxDrawDownHyperOptLoss": drawdown,
              "ProfitDrawDownHyperOptLoss": -(m["return"] / (drawdown + 0.01))}[name]
@@ -58,8 +99,10 @@ class Space:
     """What can be drawn for each setting, and how a candidate is changed a little."""
 
     def __init__(self, cls, spaces, bar_minutes):
-        self.grid = dict(cls.grid) if "buy" in spaces else {}
-        self.parts, self.bar = set(spaces) - {"buy"}, bar_minutes
+        shown = getattr(cls, "param_spaces", {})  # the space each parameter was declared in (`IntParameter(..., space="sell")`); a plain `grid` is the buy space
+        wanted = ({"buy", None} if "buy" in spaces else set()) | ({"sell"} if "sell" in spaces else set()) | ({"protection"} if "protection" in spaces else set())
+        self.grid = {k: v for k, v in cls.grid.items() if ALIASES.get(shown.get(k), shown.get(k)) in wanted}
+        self.parts, self.bar = set(spaces) - {"buy", "sell", "protection"}, bar_minutes
         if not self.grid and not self.parts:
             raise UsageError(f"{cls.__name__} declares no grid and no exit space was asked for: nothing to search")
         if "trailing" in self.parts and "stoploss" not in self.parts and cls.stoploss is None:
@@ -68,6 +111,8 @@ class Space:
     def draw(self, rng):
         params = {k: rng.choice(v) for k, v in self.grid.items()}
         exits = {}
+        if "trades" in self.parts:
+            exits["max_open_trades"] = rng.randint(1, 8)
         if "stoploss" in self.parts:
             exits["stoploss"] = -round(rng.uniform(0.02, 0.35), 3)
         if "roi" in self.parts:
@@ -100,7 +145,7 @@ class Space:
                 options = self.grid[k]
                 i = options.index(params[k])
                 params[k] = options[max(0, min(len(options) - 1, i + rng.choice([-1, 1])))] if len(options) > 1 else params[k]
-            elif k in ("stoploss", "minimal_roi") or k.startswith("trailing"):
+            elif k in ("stoploss", "minimal_roi", "max_open_trades") or k.startswith("trailing"):
                 exits[k] = fresh_exits[k]
                 if k == "trailing_stop" and not fresh_exits[k]:
                     for extra in ("trailing_stop_positive", "trailing_stop_positive_offset", "trailing_only_offset_is_reached"):
@@ -131,17 +176,17 @@ def _evaluate(task):
     sub = with_exits(c["cls"], exits)
     probe = c["build"](sub, params)
     result = trades.run(c["frames"], lambda pair: c["build"](sub, params), c["rules_of"](probe), c["start"])
-    return loss_of(c["loss"], result, c["rules_of"](probe), c["periods"], c["min_trades"])
+    return loss_of(c["loss"], result, c["rules_of"](probe), c["periods"], c["min_trades"], c.get("custom"))
 
 
-def search(cls, frames, build, rules_of, periods, bar_minutes, spaces, epochs, loss, min_trades, seed, start, early_stop=0, say=None, jobs=1):
+def search(cls, frames, build, rules_of, periods, bar_minutes, spaces, epochs, loss, min_trades, seed, start, early_stop=0, say=None, jobs=1, custom=None):
     """Run the epochs. `build(strategy class, params)` gives one strategy (and raises ValueError for a combination it refuses);
     `rules_of(strategy)` gives the trade settings of a strategy. With `jobs` > 1 (Linux), candidates are drawn `jobs` at a time and run in parallel:
     the same seed and the same `jobs` give the same epochs."""
     import sys
     if jobs > 1 and not sys.platform.startswith("linux"):
         raise UsageError("--jobs above 1 needs Linux (it forks the search workers)")
-    _CTX.update(cls=cls, frames=frames, build=build, rules_of=rules_of, periods=periods, loss=loss, min_trades=min_trades, start=start)
+    _CTX.update(cls=cls, frames=frames, build=build, rules_of=rules_of, periods=periods, loss=loss, min_trades=min_trades, start=start, custom=custom)
     rng, space = random.Random(seed), Space(cls, spaces, bar_minutes)
     seen, done = {}, []
     random_epochs = max(epochs * 2 // 5, 1)

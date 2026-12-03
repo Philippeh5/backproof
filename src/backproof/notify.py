@@ -102,8 +102,8 @@ def from_env(root, say=print):
 
 
 MARK = "stopped from Telegram\n"
-HELP = ("/status open trades · /balance free money · /profit realised profit · /count open trades · /stopentry no new trade · /startentry again · "
-        "/forceexit <pair|all> sell what the bot holds · /stop no order at all · /start orders again · /help")
+HELP = ("/status open trades · /trades [n] last closed · /daily /weekly /monthly [n] · /performance by pair · /balance free money · /profit realised profit · /count open trades · "
+        "/stopentry no new trade · /startentry again · /forceexit <pair|all> sell what the bot holds · /stop no order at all · /start orders again · /help")
 
 
 class Control:
@@ -124,18 +124,27 @@ class Control:
                 return HELP
             if name == "/version":
                 return f"backproof {self.version}"
-            if name in ("/status", "/count"):
-                if name == "/count":
-                    return f"open trades: {len(held)} of {self.limits.max_open}"
-                if not held:
-                    return "no open trade"
-                return "\n".join(f"{p}: {u:g} units, about {u * self.venue.price(p):,.2f} {live.venue_quote(p)}" for p, u in held.items())
+            if name == "/count":
+                return f"open trades: {len(held)} of {self.limits.max_open}"
+            if name in ("/status", "/trades", "/daily", "/weekly", "/monthly", "/performance"):
+                from backproof import tradelog
+                price_of = lambda p: self.venue.price(p)
+                closed, open_ = book.trades(lambda p, u: live.dust(self.venue, p, u, price_of(p)))
+                n = int(rest.strip()) if rest.strip().isdigit() else None
+                if name == "/status":
+                    return tradelog.status(open_, {t["pair"]: price_of(t["pair"]) for t in open_})
+                if name == "/trades":
+                    return tradelog.last_trades(closed, n or 10)
+                if name == "/performance":
+                    return tradelog.performance(closed)
+                return tradelog.by_period(closed, {"/daily": "day", "/weekly": "week", "/monthly": "month"}[name], n or 7)
             if name == "/balance":
                 first = {live.venue_quote(p): p for p in reversed(self.pairs)}  # a real pair of each quote currency
                 return "\n".join(f"{q}: {self.venue.free_quote(p):,.2f} free" for q, p in first.items())
             if name == "/profit":
-                total = sum(p for _, p in book._walk()[1])
-                return f"realised profit of the bot: {total:+,.2f}; lost today: {book.lost_today():,.2f}"
+                from backproof import tradelog
+                closed, _ = book.trades(lambda p, u: live.dust(self.venue, p, u, self.venue.price(p)))
+                return tradelog.profit(closed, book.lost_today())
             if name == "/stopentry":
                 self.stop_entries = True
                 return "no new trade will be opened; open trades follow the strategy (/startentry to allow again)"

@@ -143,6 +143,32 @@ class Book:
                 cost[pair] = cost.get(pair, 0.0) - sold * average
         return units, realised, cost
 
+    def trades(self, is_dust=None):
+        """(closed, open): the bot's trades from its own fills. A trade opens with a buy and closes when what it bought is sold (`is_dust(pair, units)`: what is left is too small to sell).
+        Closed: dicts with pair, opened, closed, units, cost, proceeds, profit, ratio, minutes. Open: pair, opened, units, cost."""
+        closed, open_ = [], {}
+        for r in self.journal.rows():
+            if r.get("outcome") != "fill":
+                continue
+            pair, size, price, fee = r["pair"], float(r["units"]), float(r["price"]), float(r.get("fee_quote", 0.0))
+            if r["side"] == "buy":
+                t = open_.setdefault(pair, {"pair": pair, "opened": r["at"], "bought": 0.0, "units": 0.0, "cost": 0.0, "proceeds": 0.0})
+                t["bought"] += size
+                t["units"] += size
+                t["cost"] += size * price + fee
+            elif pair in open_:
+                t = open_[pair]
+                sold = min(size, t["units"])
+                t["units"] -= sold
+                t["proceeds"] += sold * price - fee
+                if t["units"] <= 1e-9 * t["bought"] or (is_dust is not None and is_dust(pair, t["units"])):
+                    profit = t["proceeds"] - t["cost"]
+                    minutes = int((datetime.fromisoformat(r["at"]) - datetime.fromisoformat(t["opened"])).total_seconds() // 60)
+                    closed.append({"pair": pair, "opened": t["opened"], "closed": r["at"], "units": t["bought"], "cost": t["cost"], "proceeds": t["proceeds"],
+                                   "profit": profit, "ratio": profit / t["cost"] if t["cost"] else 0.0, "minutes": minutes})
+                    del open_[pair]
+        return closed, [{"pair": p, "opened": t["opened"], "units": t["units"], "cost": t["cost"] * (t["units"] / t["bought"] if t["bought"] else 1.0)} for p, t in open_.items()]
+
     def average_cost(self, pair):
         """What the units held cost on average, fees included (the price paid per unit)."""
         units, _, cost = self._walk()

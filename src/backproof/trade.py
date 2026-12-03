@@ -102,6 +102,9 @@ def cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, stat
                 download.run(ws, exchange, [other], [tf], first=first, last=None, say=lambda text: None)
     frames = {p: data.load(ws, ids.stem(exchange, p, timeframe)) for p in pairs}
     check_fresh(frames, timeframe, max_age, at)
+    if ws.config.get("pairlists"):
+        from backproof import pairlists
+        rules = rules._replace(pairlist=pairlists.Dynamic(ws.config["pairlists"], frames, ids.step(timeframe), ws.config["seed"]))
     begin = started(state, max(f.index[-1] for f in frames.values()))
     result = trades.run(frames, lambda p: instance(cls, params), rules, begin)
     book = live.Book(journal)

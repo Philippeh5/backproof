@@ -17,6 +17,7 @@ DEFAULTS = {
     "slippage": 0.0005,
     "periods_per_year": "auto",
     "exchange": {"name": "binance", "pair_whitelist": [], "pair_blacklist": []},
+    "pairlists": None,
     "timeframes": ["1d"],
     "timeframe": "1d",
     "max_open_trades": 3,
@@ -37,9 +38,13 @@ def _number(low, high, text, low_ok=True, high_ok=True, whole=False):
 
 _SHARE = _number(0, 1, "a number from 0 to 1")
 LATER = "Freqtrade setting that backproof does not run yet; it is refused so that it is not silently ignored."
-FREQTRADE = {k: LATER for k in ("trading_mode", "margin_mode", "unfilledtimeout", "entry_pricing", "exit_pricing", "pairlists", "protections",
+FREQTRADE = {k: LATER for k in ("trading_mode", "margin_mode", "unfilledtimeout", "entry_pricing", "exit_pricing", "protections",
                                 "freqai", "strategy", "telegram", "api_server", "dry_run", "db_url", "initial_state", "force_entry_enable")}
 FREQTRADE.update({
+    "unfilledtimeout": "Set it on the strategy class: see docs/live-trading.md.",
+    "entry_pricing": "Set it on the strategy class: see docs/live-trading.md.",
+    "exit_pricing": "Set it on the strategy class: see docs/live-trading.md.",
+    "protections": "Set it on the strategy class (a `protections` property): see docs/freqtrade-strategies.md.",
     "stoploss": "Set it on the strategy class (`stoploss = -0.10`): see docs/backtesting.md.",
     "minimal_roi": "Set it on the strategy class (`minimal_roi = {\"0\": 0.10}`): see docs/backtesting.md.",
     "trailing_stop": "Set it on the strategy class: see docs/backtesting.md.",
@@ -59,6 +64,7 @@ RULES = {
     "exchange.name": (lambda v: isinstance(v, str) and bool(ids.EXCHANGE.fullmatch(v)), "an exchange name such as binance or kraken"),
     "exchange.pair_whitelist": (_pairs, "a list of pairs such as BTC/USDT, or patterns such as .*/USDT"),
     "exchange.pair_blacklist": (_pairs, "a list of pairs or patterns"),
+    "pairlists": (lambda v: v is None or (isinstance(v, list) and all(isinstance(p, dict) and isinstance(p.get("method"), str) for p in v)), "a list of dicts with a method, like Freqtrade's (docs/freqtrade-strategies.md)"),
     "timeframe": (lambda v: v in ids.SECONDS, f"a bar length among {', '.join(ids.SECONDS)}"),
     "max_open_trades": (lambda v: type(v) is int and 1 <= v <= 1000, "a whole number from 1 to 1000"),
     "stake_amount": (lambda v: v == "unlimited" or (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0),

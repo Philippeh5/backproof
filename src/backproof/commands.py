@@ -15,7 +15,7 @@ from backproof.workspace import DEFAULTS, UsageError, create
 
 
 MAX_CELLS = 20_000_000  # simulated prices held in memory at once
-DEFAULT_OPTIONS = {"blocks": 12, "metric": "sharpe", "train": 730, "test": 180, "jobs": 1, "enable_protections": False}
+DEFAULT_OPTIONS = {"blocks": 12, "metric": "sharpe", "train": 730, "test": 180, "jobs": 1, "enable_protections": False, "enable_dynamic_pairlist": False}
 
 
 def parameters(cls, pairs_):
@@ -109,7 +109,7 @@ def detail_of(ws, a, prices):
 def key_for(ws, a, base):
     """Report name. A run with other settings gets its own file instead of replacing the standard one."""
     changed = {k: getattr(a, k, None) for k in ("param", "start", "end", "detail", "blocks", "metric", "train", "test", *PAIRS_OPTIONS, "epochs", "hyperopt_loss", "min_trades",
-                                                                           "random_state", "early_stop", "holdout", "spaces", "jobs", "enable_protections")}
+                                                                           "random_state", "early_stop", "holdout", "spaces", "jobs", "enable_protections", "enable_dynamic_pairlist")}
     changed = {k: v for k, v in changed.items() if v not in (None, DEFAULT_OPTIONS.get(k))}
     changed.update({k: ws.config[k] for k in ("fee", "slippage", "cash", "seed") if ws.config[k] != DEFAULTS[k]})
     if not changed:
@@ -329,6 +329,9 @@ def load_pairs(a, ws, cls, params):
     costs = validate.costs(ws.config)
     rules = trades.exit_rules(probe, stake_of(a.stake_amount, ws), a.max_open_trades or ws.config["max_open_trades"], costs["cash"], costs["fee"], costs["slippage"],
                               protect=bool(getattr(a, "enable_protections", False)) or getattr(a, "command", "") == "paper", step=ids.step(timeframe))
+    if ws.config.get("pairlists") and (getattr(a, "enable_dynamic_pairlist", False) or getattr(a, "command", "") == "paper"):
+        from backproof import pairlists
+        rules = rules._replace(pairlist=pairlists.Dynamic(ws.config["pairlists"], frames, ids.step(timeframe), ws.config["seed"]))
     return exchange, pairs, timeframe, frames, first, last, probe, rules
 
 
@@ -343,7 +346,7 @@ def hole_notes(frames, timeframe):
 
 
 def pairs_backtest(a, ws, cls, params):
-    cls = hyperopt.with_exits(cls, overrides(getattr(a, "set", None)))
+    cls = hyperopt.with_exits(cls, {**strategy.stored_exits(ws, cls), **overrides(getattr(a, "set", None))})
     exchange, pairs, timeframe, frames, first, last, probe, rules = load_pairs(a, ws, cls, params)
     result = trades.run(frames, lambda p: instance(cls, params), rules, first)
     judged = trades.causality_all(lambda: instance(cls, params), frames, ws.config)
@@ -385,6 +388,8 @@ def pairs_backtest(a, ws, cls, params):
               f"{report.ratio(closed['profit_factor'])} (money won over money lost) · profit {closed['profit']:+,.2f}"
               f" · {result.skipped['no_slot']} entries without a free slot, {result.skipped['no_cash']} the balance could not pay"
               + (f", {result.skipped['protected']} blocked by a protection" if result.skipped.get("protected") else "")
+              + (f", {result.skipped['not_listed']} not in the pairlist of the day" if result.skipped.get("not_listed") else "")
+              + (f", {result.skipped['refused']} refused by the strategy" if result.skipped.get("refused") else "")
             + (f"\n\n{len(result.open)} trade(s) still open at the end are valued in the account but are not closed trades: "
                + ", ".join(f"{o['pair']} ({o['unrealised']:+,.2f})" for o in result.open) if result.open else "")
             + "\n\n" + report.table(["Pair", "Closed", "Won", "Profit", "Market"],
@@ -416,7 +421,8 @@ def run_hyperopt(a, ws):
     if clash:
         raise UsageError(f"--set {', '.join(clash)}: also searched by the spaces asked for; fix it by hand or search it, not both")
     cls = hyperopt.with_exits(cls, by_hand)
-    hyperopt.loss_of(a.hyperopt_loss, trades.Result([], [], pd.Series([1.0, 1.0]), {}, None), None, 365.25, 0)  # refuses an unknown loss at once
+    custom = {name: klass() for name, klass in strategy.load_classes(ws, hyperopt.HyperOptLoss).items()}
+    hyperopt.loss_of(a.hyperopt_loss, trades.Result([], [], pd.Series([1.0, 1.0]), {}, None), None, 365.25, 0, custom)  # refuses an unknown loss at once
     exchange, pairs, timeframe, frames, first, last, probe, rules = load_pairs(a, ws, cls, params)
     judged = trades.causality_all(lambda: instance(cls, params), frames, ws.config)
     if judged["status"] == "fail":
@@ -437,12 +443,12 @@ def run_hyperopt(a, ws):
         return klass(**{**cls.params, **params, **chosen})
 
     def rules_of(s):
-        return trades.exit_rules(s, rules.stake, rules.max_open, rules.cash, rules.fee, rules.slippage, protect=bool(rules.protections), step=ids.step(timeframe))
+        return trades.exit_rules(s, rules.stake, rules.max_open, rules.cash, rules.fee, rules.slippage, protect=bool(rules.protections), step=ids.step(timeframe))._replace(pairlist=rules.pairlist)
 
     seed = ws.config["seed"] if a.random_state is None else a.random_state
     epochs = a.epochs or 100
     shown = []
-    done = hyperopt.search(cls, train, build, rules_of, periods, bar, spaces, epochs, a.hyperopt_loss, a.min_trades or 10, seed, first, a.early_stop or 0, jobs=a.jobs or 1,
+    done = hyperopt.search(cls, train, build, rules_of, periods, bar, spaces, epochs, a.hyperopt_loss, a.min_trades or 10, seed, first, a.early_stop or 0, jobs=a.jobs or 1, custom=custom,
                            say=lambda e: shown.append(e) or print(f"epoch {e.number}/{epochs}: loss {e.loss:.4g}, {e.trades} trades", file=sys.stderr, flush=True)
                            if (a.print_all or e.number % 10 == 0) else None)
     ranked = sorted(done, key=lambda e: e.loss)
@@ -471,6 +477,14 @@ def run_hyperopt(a, ws):
            "all": [e._asdict() for e in done]}
     path.write_text(json.dumps(out, indent=2, default=lambda v: v.item() if hasattr(v, "item") else str(v)) + "\n", "utf-8")
     out["report"] = str(path)
+    exported = None
+    if enough and not a.disable_param_export:
+        target = strategy.stored_file(ws, cls.__name__)
+        if not target.exists() or json.loads(target.read_text("utf-8") or "{}").get(strategy.STORED) == "backproof hyperopt":
+            target.write_text(json.dumps({strategy.STORED: "backproof hyperopt", "strategy": cls.__name__, "params": enough[0].params, "exits": enough[0].exits,
+                                          "loss": a.hyperopt_loss, "epoch": enough[0].number, "epochs": len(done)}, indent=2) + "\n", "utf-8")
+            exported = str(target)
+    out["exported_parameters"] = exported
     show = enough[:10] if not a.print_all else ranked
     unseen_by = {u["epoch"]: u for u in unseen}
     rows = [(e.number, e.trades, f"{e.profit:+,.2f}", report.ratio(e.sharpe), report.percent(e.max_drawdown) if e.max_drawdown is not None else "—", f"{e.loss:.4g}",
@@ -484,6 +498,7 @@ def run_hyperopt(a, ws):
             + (f"\n\nThe best of {luck['candidates']} candidates beats what luck alone would give with a probability of {luck['probability']:.0%} "
                f"(deflated Sharpe ratio; luck gives {luck['luck_sharpe']:.2f}). A high figure on the data that chose it proves little: look at the unseen column." if luck else "")
             + (f"\n\nBest, on the period it was searched on: `{best_command(out, enough[0]._asdict())}`" if enough else "")
+            + (f"\n\nThe parameters of the best epoch were saved in {exported}: the next runs of {cls.__name__} use them (delete the file to go back; `--disable-param-export` to not write it)." if exported else "")
             + f"\n\nAll epochs are in {path}: `backproof hyperopt-list`, `backproof hyperopt-show`.")
     return out, text, 0
 
@@ -504,6 +519,9 @@ def best_command(found, epoch):
     for k, v in epoch["params"].items():
         parts += ["--param", f"{k}={v}"]
     for k, v in {**found["set_by_hand"], **epoch["exits"]}.items():
+        if k == "max_open_trades":
+            parts[parts.index("--max-open-trades") + 1] = str(v)
+            continue
         parts += ["--set", f"{k}={json.dumps(v)}"]
     return " ".join(shlex.quote(str(p)) for p in parts)
 
@@ -603,7 +621,7 @@ def run_walk_forward(a, ws):
 
 
 def pairs_validate(a, ws, cls, params):
-    cls = hyperopt.with_exits(cls, overrides(a.set))
+    cls = hyperopt.with_exits(cls, {**strategy.stored_exits(ws, cls), **overrides(a.set)})
     instance(cls, params)
     exchange, pairs, timeframe, frames, first, last, probe, rules = load_pairs(a, ws, cls, params)
     out, base = pairs_checks.validate(cls, params, frames, rules, first, ws.config)
@@ -1050,7 +1068,7 @@ def run_paper(a, ws):
     import time
     cls = strategy.get(ws, a.strategy)
     params = parameters(cls, a.param)
-    cls = hyperopt.with_exits(cls, overrides(a.set))
+    cls = hyperopt.with_exits(cls, {**strategy.stored_exits(ws, cls), **overrides(a.set)})
     since = download.window(timerange=f"{a.since}-")[0] if a.since else pd.Timestamp(download.now().floor("D"))
     name = a.name or f"{cls.__name__}_{'_'.join(a.pairs or ['whitelist'])}"[:80].replace("/", "")
     path = ws.result_path(f"paper_{name}", "json")
@@ -1112,8 +1130,10 @@ def run_trade(a, ws):
     sandbox = not a.live
     cls = strategy.get(ws, a.strategy)
     params = parameters(cls, a.param)
-    cls = hyperopt.with_exits(cls, overrides(a.set))
+    cls = hyperopt.with_exits(cls, {**strategy.stored_exits(ws, cls), **overrides(a.set)})
     probe = instance(cls, params)
+    if getattr(probe, "position_adjustment_enable", False):
+        raise UsageError("position_adjustment_enable is not run by `trade` yet (backtest, hyperopt, validate and paper run it): the live bot does not add to or cut a position")
     timeframe = a.timeframe or probe.timeframe or ws.config["timeframe"]
     pairs = list(dict.fromkeys(a.pairs or ws.config["exchange"]["pair_whitelist"]))
     if not pairs or any(download.META.search(p) for p in pairs):
@@ -1406,3 +1426,13 @@ def convert_data(a, ws):
             path.unlink()
     text = f"{len(done)} file(s) written as {a.format_to}" + (f", {len(skipped)} left as they were (already converted; --overwrite replaces them)" if skipped else "") + "."
     return {"converted": done, "skipped": skipped}, text, 0
+
+
+def show_trades(a, ws):
+    """The trades of the live bot (or of its test network), from its journal."""
+    from backproof import live, tradelog
+    path = ws.root / "live" / f"journal-{'live' if a.live else 'sandbox'}.jsonl"
+    if not path.is_file():
+        raise UsageError(f"no journal at {path}: the bot has not run in this mode here")
+    closed, open_ = live.Book(live.Journal(path)).trades()
+    return {"closed": closed, "open": open_}, tradelog.table(closed, open_), 0

@@ -189,7 +189,7 @@ def test_telegram_commands_come_only_from_the_owners_chat_and_can_only_sell_what
     bot = notify.Notifier("TOK", "42", post=post, say=lambda t: None)
     got = bot.poll(0, 1)
     assert got == [(7, "/status"), (8, ""), (9, "/count")]  # the stranger's text is dropped
-    assert "BTC/USDT" in control("/status") and control("/count") == "open trades: 1 of 2" and "bot" in control("/profit")
+    assert "BTC/USDT" in control("/status") and control("/count") == "open trades: 1 of 2" and control("/profit") == "no closed trade yet"
     assert "unknown command" in control("/withdraw all") and "unknown command" in control("/set stake 1000000")
     assert "nothing to sell" in control("/forceexit ETH/USDT") and desk.venue.calls == 1
     assert control("/stopentry").startswith("no new trade") and control.stop_entries

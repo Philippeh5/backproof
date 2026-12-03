@@ -111,8 +111,9 @@ def test_unknown_names_are_refused():
     with pytest.raises(UsageError, match="unknown loss"):
         hyperopt.loss_of("Fancy", result_with([1000, 1001], []), RULES, 365.25, 0)
     with pytest.raises(UsageError, match="unknown space"):
-        hyperopt.expand_spaces(["sell"])
-    assert hyperopt.expand_spaces(["all"]) == ["buy", "roi", "stoploss", "trailing"] and hyperopt.expand_spaces(None) == ["buy", "roi", "stoploss"]
+        hyperopt.expand_spaces(["sellx"])
+    assert hyperopt.expand_spaces(["all"]) == ["buy", "protection", "roi", "sell", "stoploss", "trades", "trailing"]
+    assert hyperopt.expand_spaces(None) == ["buy", "roi", "sell", "stoploss", "trailing"] and hyperopt.expand_spaces(["enter", "exit"]) == ["buy", "sell"]
     with pytest.raises(UsageError, match="nothing to search"):
         hyperopt.Space(type("Plain", (Strategy,), {"on_bar": lambda self, bar: 0}), ["buy"], 1440)
     with pytest.raises(UsageError, match="needs a stoploss"):
@@ -142,3 +143,42 @@ def test_parallel_workers_run_the_same_kind_of_search_and_are_repeatable():
     two_a, two_b = run(jobs=3), run(jobs=3)
     assert [e.params for e in two_a] == [e.params for e in two_b] and [e.loss for e in two_a] == [e.loss for e in two_b]  # same seed and jobs: same epochs
     assert len(two_a) == len(one) and one[0].params == two_a[0].params  # the first draws do not depend on the workers
+
+
+# ---- the spaces, losses and exports added to match Freqtrade ----
+def test_parameters_are_searched_in_the_space_they_were_declared_in():
+    from backproof.freqtrade_compat import IStrategy, IntParameter
+
+    class P(IStrategy):
+        stoploss = -0.1
+        a = IntParameter(1, 9, default=4, space="buy")
+        b = IntParameter(1, 9, default=4, space="sell")
+        c = IntParameter(1, 9, default=4, space="protection")
+    rng = random.Random(1)
+    for spaces, names in ((["buy"], {"a"}), (["sell"], {"b"}), (["protection"], {"c"}), (["buy", "sell"], {"a", "b"})):
+        assert set(hyperopt.Space(P, spaces, 1440).draw(rng)[0]) == names
+    assert "max_open_trades" in hyperopt.Space(Toy, ["buy", "trades"], 1440).draw(rng)[1]
+    assert trades.exit_rules(hyperopt.with_exits(Toy, {"max_open_trades": 5})(), 100.0, 2, 1000.0, 0.0, 0.0).max_open == 5
+
+
+@pytest.mark.parametrize("name", ["SharpeHyperOptLossDaily", "SortinoHyperOptLossDaily", "ShortTradeDurHyperOptLoss", "MaxDrawDownRelativeHyperOptLoss",
+                                  "MaxDrawDownPerPairHyperOptLoss", "MultiMetricHyperOptLoss"])
+def test_the_other_losses_give_a_finite_number_and_prefer_the_better_account(name):
+    frames_ = frames()
+    rules = trades.exit_rules(Toy(), 100.0, 2, 1000.0, 0.001, 0.0)
+    good = trades.run(frames_, lambda p: Toy(n=3, m=1), rules)
+    value, stat, metrics = hyperopt.loss_of(name, good, rules, 365.25, 3)
+    assert np.isfinite(value) and metrics is not None
+    value_few, _, _ = hyperopt.loss_of(name, good, rules, 365.25, 10_000)
+    assert value_few > 1e5  # too few trades: worse than anything
+
+
+def test_a_loss_of_your_own_is_used_by_name():
+    class Mine(hyperopt.HyperOptLoss):
+        def loss(self, trades, equity, metrics, stats):
+            return 7.0
+    rules = trades.exit_rules(Toy(), 100.0, 2, 1000.0, 0.001, 0.0)
+    result = trades.run(frames(), lambda p: Toy(n=3, m=1), rules)
+    assert hyperopt.loss_of("Mine", result, rules, 365.25, 1, {"Mine": Mine()})[0] == 7.0
+    with pytest.raises(UsageError, match="Mine"):
+        hyperopt.loss_of("Other", result, rules, 365.25, 1, {"Mine": Mine()})

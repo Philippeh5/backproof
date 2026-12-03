@@ -4,6 +4,7 @@ Loading a strategy file EXECUTES it. Only load files you wrote or have read.
 """
 import importlib.util
 import inspect
+import json
 import math
 import re
 import sys
@@ -112,6 +113,62 @@ def load_all(ws, twice=None):
     return found, errors
 
 
+def load_classes(ws, base):
+    """The classes defined in the strategies folder that derive from `base` (for example a hyperopt loss of your own)."""
+    found = {}
+    for path in sorted(ws.strategies.glob("*.py")):
+        module_name = f"backproof_user_{path.stem}"
+        try:
+            spec = importlib.util.spec_from_file_location(module_name, path)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[module_name] = module
+            spec.loader.exec_module(module)
+        except Exception:
+            continue  # `list-strategies` says which file does not load
+        for name, obj in inspect.getmembers(module, inspect.isclass):
+            if issubclass(obj, base) and obj is not base and obj.__module__ == module_name:
+                found[name] = obj
+    return found
+
+
+STORED = "written_by"
+
+
+def stored_file(ws, name):
+    return ws.strategies / f"{name}.json"
+
+
+def _stored(ws, name):
+    path = stored_file(ws, name)
+    if not path.is_file():
+        return None, {}, {}
+    try:
+        saved = json.loads(path.read_text("utf-8"))
+        return path, dict(saved.get("params") or {}), dict(saved.get("exits") or {})
+    except (ValueError, AttributeError, TypeError):
+        raise UsageError(f"{path.name} is not a file written by `hyperopt`: delete it or fix it") from None
+
+
+def with_stored_parameters(ws, cls):
+    """`strategies/<Name>.json`, written by `hyperopt` (Freqtrade does the same): its parameters become the defaults of the strategy. What you type still wins.
+    Its exits apply in the multi-pair modes only (`stored_exits`)."""
+    path, params, _ = _stored(ws, cls.__name__)
+    if path is None or not params:
+        return cls
+    unknown = [k for k in params if k not in cls.params]
+    if unknown:
+        raise UsageError(f"{path.name} sets {', '.join(unknown)}, which {cls.__name__} no longer has: delete the file or run `hyperopt` again")
+    print(f"note: using the parameters saved in {path.name} (delete the file to go back to the strategy's own)", file=sys.stderr)
+    patched = type(cls.__name__, (cls,), {"params": {**cls.params, **params}})
+    patched.__module__ = cls.__module__
+    return patched
+
+
+def stored_exits(ws, cls):
+    path, _, exits = _stored(ws, cls.__name__)
+    return exits
+
+
 def get(ws, name):
     twice = {}
     found, errors = load_all(ws, twice)
@@ -120,7 +177,7 @@ def get(ws, name):
     if name not in found:
         extra = "".join(f"\n  {file}: {why}" for file, why in errors.items())
         raise UsageError(f"unknown strategy {name!r}. Available: {', '.join(found) or 'none'}{extra}")
-    return found[name]
+    return with_stored_parameters(ws, found[name])
 
 
 TEMPLATE = '''"""{name}: describe the idea in one sentence."""

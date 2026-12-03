@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.22.0
+- Trade history of the live bot rebuilt from its journal: `show-trades`, and the Telegram commands `/trades`, `/daily`, `/weekly`, `/monthly`, `/performance`, a fuller `/profit` and a `/status` with the profit of each open trade.
+
+## 0.21.0 (published inside 0.22.0)
+- Hyperopt as in Freqtrade: spaces `sell`/`exit`, `enter`, `protection` and `trades` (and the default is now buy sell roi stoploss trailing), `RealParameter` and `.range`, six more losses (daily Sharpe and Sortino, ShortTradeDur, MaxDrawDownRelative, MaxDrawDownPerPair, MultiMetric: formulas are ours),
+  a loss of your own (`HyperOptLoss`), and the best epoch saved in `strategies/<Strategy>.json` and used by the next runs (`--disable-param-export`).
+- `pairlists` (VolumePairList, PercentChangePairList, StaticPairList and the filters Age, Price, RangeStability, Volatility, Offset, Shuffle) computed from stored candles, with `--enable-dynamic-pairlist` in backtest, validate and hyperopt; always on in paper and trade. Live-only plugins refused by name.
+- `confirm_trade_entry`, `confirm_trade_exit` (not for stops) and `custom_stake_amount` run in the replay (backtest, validate, hyperopt, paper, and so in `trade`, which follows the replay).
+- `position_adjustment_enable` and `adjust_trade_position`: add to or cut an open position (average entry, partial exits as closed trades) in backtest, validate, hyperopt and paper. Refused by live `trade` for now.
+
 ## 0.20.0
 - Live order style read from the strategy as in Freqtrade: `order_types` (limit or market entry and exit), `unfilledtimeout`, `entry_pricing` / `exit_pricing` (`price_side`, `price_last_balance`), `stoploss_on_exchange`.
   Unfilled limit orders are cancelled after the timeout and partial fills are kept; the stop-limit order is cancelled before another exit and found again after a restart (docs/live-trading.md).

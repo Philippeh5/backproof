@@ -94,13 +94,13 @@ def test_parameters_become_strategy_parameters_with_a_grid_and_a_value():
         def populate_entry_trend(self, dataframe, metadata):
             dataframe["enter_long"] = (dataframe.index == self.a.value).astype(int)
             return dataframe
-    assert S.params == {"a": 4, "b": 0.2, "c": "y", "d": True, "e": 3} and 4 in S.grid["a"] and 0.2 in S.grid["b"] and "e" not in S.grid
+    assert S.params == {"a": 4, "b": 0.2, "c": "y", "d": True, "e": 3} and 4 in S.grid["a"] and 0.2 in S.grid["b"] and S.param_spaces == {"a": "buy", "b": "sell", "c": "buy", "d": "buy", "e": "protection"}
     s = S(a=2, d=False)
     assert s.a.value == 2 and s.d.value is False and s.b.value == 0.2
     assert S().a.value == 4 and S.a.value == 4  # the class keeps its default: a search does not leak between runs
 
 
-@pytest.mark.parametrize("name", ["confirm_trade_entry", "leverage", "adjust_trade_position", "custom_roi", "bot_start", "check_entry_timeout", "adjust_order_price"])
+@pytest.mark.parametrize("name", ["custom_entry_price", "custom_exit_price", "leverage", "custom_roi", "bot_start", "check_entry_timeout", "adjust_order_price"])
 def test_what_is_not_run_is_refused_by_name(name):
     cls = type("Bad", (IStrategy,), {name: lambda self, *a, **k: None})
     with pytest.raises(ValueError, match=name):
@@ -351,3 +351,83 @@ class Multi(IStrategy):
     assert __import__("json").loads(out)["closed_trades"] > 3
     code, out = cli(tmp_path, "validate", "-s", "Multi", "--pairs", "BTC/USDT", "--json")
     assert __import__("json").loads(out)["checks"][0]["status"] == "pass"  # the look-ahead check passes: only finished daily candles are used
+
+
+# ---- adjusting a position ----
+def test_adding_to_a_position_averages_the_entry_and_a_cut_closes_a_part():
+    class S(Signals):
+        ENTER = (0,)
+        stoploss = -0.9
+        position_adjustment_enable = True
+        max_entry_position_adjustment = 1
+        asked = 0
+
+        def adjust_trade_position(self, trade, current_time, current_rate, current_profit, min_stake, max_stake, current_entry_rate, current_exit_rate,
+                                  current_entry_profit, current_exit_profit, **kwargs):
+            S.asked += 1
+            if trade.nr_of_successful_entries == 1 and current_rate <= 8.0:
+                return 100.0  # buy 100 more at the next open
+            if trade.nr_of_successful_entries == 2 and trade.nr_of_successful_exits == 0 and current_rate >= 12.0:
+                return -120.0  # sell 120 of stake currency worth at the next open
+            return None
+    rows = [(10, 10, 10, 10), (10, 10, 10, 10), (8, 8, 8, 8), (8, 8, 8, 8), (12, 12, 12, 12), (12, 12, 12, 12), (12, 12, 12, 12)]
+    result = run_rows(S, rows)
+    # bought 100 at 10 (10 units); at the close of bar 2 (8) it adds 100 at the open of bar 3 (8): 12.5 units, 22.5 in all, average 200/22.5
+    assert result.open and result.open[0]["stake"] == pytest.approx(200 * (1 - 120 / (22.5 * 12.0)))  # then 120 worth leaves at the open of bar 5
+    cut = [t for t in result.trades if t.reason == "partial_exit"][0]
+    assert cut.units == pytest.approx(10.0) and cut.exit == 12.0 and cut.profit == pytest.approx(10 * 12 - 200 / 22.5 * 10)  # 120 - 88.89
+    assert S.asked >= 3
+
+
+def test_the_cap_on_adjustments_and_a_missing_flag():
+    class S(Signals):
+        ENTER = (0,)
+        position_adjustment_enable = True
+        max_entry_position_adjustment = 1
+
+        def adjust_trade_position(self, trade, current_time, current_rate, current_profit, min_stake, max_stake, current_entry_rate, current_exit_rate,
+                                  current_entry_profit, current_exit_profit, **kwargs):
+            return 50.0
+    result = run_rows(S, [(10, 10, 10, 10)] * 6)
+    assert result.open[0]["stake"] == pytest.approx(150.0)  # one entry and one adjustment, not five
+
+    class Off(S):
+        position_adjustment_enable = False
+    assert run_rows(Off, [(10, 10, 10, 10)] * 6).open[0]["stake"] == pytest.approx(100.0)  # the method is ignored without the flag, as in Freqtrade
+
+
+def test_confirm_entry_confirm_exit_and_custom_stake():
+    seen = []
+
+    class S(Signals):
+        ENTER, LEAVE = (0, 4), (2,)
+        stoploss = -0.5
+        refuse = True
+
+        def custom_stake_amount(self, pair, current_time, current_rate, proposed_stake, min_stake, max_stake, leverage, entry_tag, side, **kwargs):
+            return proposed_stake / 2 if current_time == pd.Timestamp("2024-01-02") else None
+
+        def confirm_trade_entry(self, pair, order_type, amount, rate, time_in_force, current_time, entry_tag, side, **kwargs):
+            seen.append(("entry", pair, order_type, side, round(amount, 4), rate))
+            return current_time != pd.Timestamp("2024-01-06")  # the second entry (open of the 6th) is refused
+
+        def confirm_trade_exit(self, pair, trade, order_type, amount, rate, time_in_force, exit_reason, current_time, **kwargs):
+            seen.append(("exit", exit_reason, current_time.day))
+            return not (S.refuse and current_time == pd.Timestamp("2024-01-04"))  # the first asked exit is refused, the next day's is accepted
+    S.refuse = True
+    result = run_rows(S, [(10, 10, 10, 10)] * 8)
+    assert seen[0] == ("entry", "A/B", "market", "long", 5.0, 10.0)  # half of the 100 stake
+    assert [t.left.day for t in result.trades] == [5] and result.trades[0].stake == pytest.approx(50.0)  # exit refused on the 4th, done on the 5th
+    assert result.skipped["refused"] >= 2 and not result.open
+    assert ("exit", "exit_signal", 4) in seen and ("exit", "exit_signal", 5) in seen
+
+
+def test_a_stop_cannot_be_refused():
+    class S(Signals):
+        ENTER = (0,)
+        stoploss = -0.1
+
+        def confirm_trade_exit(self, pair, trade, order_type, amount, rate, time_in_force, exit_reason, current_time, **kwargs):
+            return False
+    result = run_rows(S, [(10, 10, 10, 10), (10, 10, 10, 10), (8, 8, 8, 8), (8, 8, 8, 8)])
+    assert result.trades and result.trades[0].reason == "stop_loss"

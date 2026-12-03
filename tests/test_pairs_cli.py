@@ -170,8 +170,16 @@ def test_strategy_attributes_are_checked_when_it_is_built():
     assert trades.required_roi([(0, 0.1), (60, 0.05)], 59) == 0.1 and trades.required_roi([(30, 0.1)], 10) is None
 
 
+@pytest.fixture(autouse=True)
+def no_saved_parameters(pairs):
+    """`hyperopt` saves the best epoch next to the strategy and later runs use it: each test starts without it."""
+    (Path(pairs) / "strategies" / "SmaCross.json").unlink(missing_ok=True)
+    yield
+    (Path(pairs) / "strategies" / "SmaCross.json").unlink(missing_ok=True)
+
+
 def hyperopt(pairs, *extra):
-    code, out = run(pairs, "hyperopt", "-s", "SmaCross", "--pairs", "BTC/USDT", "ETH/USDT", "--epochs", "12", "--min-trades", "3", "--random-state", "4", *extra, "--json")
+    code, out = run(pairs, "hyperopt", "-s", "SmaCross", "--pairs", "BTC/USDT", "ETH/USDT", "--epochs", "12", "--min-trades", "3", "--random-state", "4", "--disable-param-export", *extra, "--json")
     return code, json.loads(out)
 
 
@@ -207,7 +215,7 @@ def test_hyperopt_results_can_be_listed_and_shown(pairs):
     assert "Sharpe" in run(pairs, "list-hyperoptloss")[1]
 
 
-@pytest.mark.parametrize("extra,word", [(["--hyperopt-loss", "Fancy"], "unknown loss"), (["--spaces", "sell"], "unknown space"),
+@pytest.mark.parametrize("extra,word", [(["--hyperopt-loss", "Fancy"], "unknown loss"), (["--spaces", "sellx"], "unknown space"),
                                         (["--holdout", "0.95"], "holdout"), (["--set", "stoploss=lots"], "JSON"), (["--set", "color=1"], "expected name=value"),
                                         (["--spaces", "trailing"], "needs a stoploss")])
 def test_hyperopt_refuses_by_name(pairs, extra, word):
@@ -267,3 +275,27 @@ def test_the_market_column_starts_when_trading_starts(pairs):
     frame = pd.read_csv(pairs / "data" / "BTCUSDT.csv", index_col="date", parse_dates=True)
     wanted = frame.close.iloc[-1] / frame.close[frame.index >= "2024-01-01"].iloc[0] - 1
     assert later["per_pair"][0]["market"] == pytest.approx(wanted) and whole["per_pair"][0]["market"] != later["per_pair"][0]["market"]
+
+
+def test_the_best_epoch_is_saved_and_used_by_the_next_runs_until_the_file_is_deleted(pairs):
+    folder = Path(pairs)
+    saved = folder / "strategies" / "SmaCross.json"
+    before = json.loads(run(pairs, "backtest", "-s", "SmaCross", "--pairs", "BTC/USDT", "--json")[1])
+    code, out = run(pairs, "hyperopt", "-s", "SmaCross", "--pairs", "BTC/USDT", "ETH/USDT", "--epochs", "12", "--min-trades", "3", "--random-state", "4", "--holdout", "0", "--json")
+    found = json.loads(out)
+    try:
+        assert code == 0 and saved.is_file() and found["exported_parameters"] == str(saved)
+        stored = json.loads(saved.read_text())
+        assert stored["params"] == found["best"]["params"] and stored["written_by"] == "backproof hyperopt"
+        after = json.loads(run(pairs, "backtest", "-s", "SmaCross", "--pairs", "BTC/USDT", "--json")[1])
+        assert after["settings"]["stoploss"] == stored["exits"].get("stoploss", before["settings"]["stoploss"])  # the exits of the best epoch apply here
+        assert after["params"] == {**before["params"], **stored["params"]}
+        typed = json.loads(run(pairs, "backtest", "-s", "SmaCross", "--pairs", "BTC/USDT", "--param", "fast=7", "--json")[1])
+        assert typed["params"]["fast"] == 7  # what is typed still wins
+        saved.write_text(json.dumps({"params": {"nope": 1}}))
+        assert run(pairs, "backtest", "-s", "SmaCross", "--pairs", "BTC/USDT", "--json")[0] == 2  # a file that does not fit the strategy is refused by name
+        saved.write_text(json.dumps({"params": {"fast": 3}}))  # not written by hyperopt: never overwritten
+        again = json.loads(run(pairs, "hyperopt", "-s", "SmaCross", "--pairs", "BTC/USDT", "--epochs", "6", "--min-trades", "3", "--holdout", "0", "--json")[1])
+        assert again["exported_parameters"] is None and json.loads(saved.read_text()) == {"params": {"fast": 3}}
+    finally:
+        saved.unlink(missing_ok=True)

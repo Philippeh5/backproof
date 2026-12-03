@@ -37,7 +37,7 @@ bar open nothing; `startup_candle_count`; `timeframe`; `minimal_roi`, `stoploss`
 `populate_buy_trend` / `populate_sell_trend` and the `buy` / `sell` columns.
 
 ## What is not run (refused by name, never ignored)
-`custom_stake_amount`, `custom_entry_price`, `custom_exit_price`, `confirm_trade_entry`, `confirm_trade_exit`, `adjust_trade_position`,
+`custom_entry_price`, `custom_exit_price` (they need limit-order fills in the backtest),
 `leverage`, `bot_loop_start`, `order_filled`; the settings `exit_profit_only`, `ignore_roi_if_entry_signal`.
 Other TA-Lib functions, `pandas_ta` and `technical` are not provided: install them yourself, or compute the indicator with pandas.
 
@@ -53,11 +53,37 @@ Numbers will not match Freqtrade to the cent: fills inside a bar differ in place
   `current_profit` is before fees. These timings are ours, written from the documentation: figures will differ a little from Freqtrade's.
 - `enter_tag` / `exit_tag` columns end up on each trade, in the export and in a table of the report; `metadata["pair"]` is the pair.
 
+## Confirming and sizing trades
+- `confirm_trade_entry(pair, order_type, amount, rate, time_in_force, current_time, entry_tag, side)`: False cancels that entry (counted as "refused"); called when the entry would open.
+- `confirm_trade_exit(pair, trade, order_type, amount, rate, time_in_force, exit_reason, current_time)`: False keeps the trade open, and the exit is asked again at the next bar.
+  **Not called for stop-loss exits** (`stop_loss`, `trailing_stop_loss`): a stop cannot be refused.
+- `custom_stake_amount(pair, current_time, current_rate, proposed_stake, min_stake, max_stake, leverage, entry_tag, side)`: the stake of the entry; 0 is no trade, None keeps the proposal, it never exceeds the cash.
+Orders in the backtest are market orders at the open, so `order_type` is `"market"` and `time_in_force` `"GTC"`.
+
+## Adding to and cutting a position
+`position_adjustment_enable = True` and `adjust_trade_position(trade, current_time, current_rate, current_profit, min_stake, max_stake, current_entry_rate, current_exit_rate, current_entry_profit, current_exit_profit)`:
+looked at the **close** of each bar; a positive number is a stake to add at the next open (limited by the cash; `max_entry_position_adjustment` caps how many), a negative one is a stake worth of the position to sell
+(a cut leaves a closed trade of its own, reason `partial_exit`, and the rest goes on; a cut of everything is an exit). The entry price of `trade` becomes the average. Returning `(stake, "tag")` sets the tag.
+**Not run by `trade` yet**: the live bot refuses a strategy that adjusts positions. Backtest, validate, hyperopt and paper run it. `current_profit` is before fees.
+
 ## Other pairs and bar lengths
 `@informative("1d")` on a `populate_indicators_1d` method, `informative_pairs()`, `self.dp.get_pair_dataframe(pair, timeframe)` and `merge_informative_pair(...)` work as in Freqtrade:
 the extra columns arrive as `rsi_1d`, or `btc_usdt_rsi_1d` for another asset (`asset="BTC/{stake}"`, `fmt=` to change the names). The tables are read from your stored data
 (`download-data` the extra pairs and bar lengths first; in `trade` they are refreshed with the pair). **No look-ahead:** an informative candle is visible to main candles that open at
 or after its close, one candle more cautious than Freqtrade for some combinations. Reading `self.dp` data directly is your responsibility: `validate` cuts only the main table.
+
+## Pairlists
+`pairlists` in `backproof.json`, as in Freqtrade: one list maker, then filters.
+```json
+"pairlists": [{"method": "VolumePairList", "number_assets": 10, "lookback_days": 7, "refresh_period": 86400},
+              {"method": "AgeFilter", "min_days_listed": 30}, {"method": "PriceFilter", "min_price": 0.01}]
+```
+List makers: `StaticPairList`, `VolumePairList` (volume x close over the lookback; `min_value`, `number_assets`), `PercentChangePairList` (`min_value`, `max_value`, `sort_direction`).
+Filters: `AgeFilter`, `PriceFilter` (`min_price`, `max_price`), `RangeStabilityFilter`, `VolatilityFilter`, `OffsetFilter`, `ShuffleFilter`. The candidates are the pairs you give with
+`--pairs` (or the whitelist): the list picks among them at each date from the candles closed before it, so a backtest does not know the future. `backtest`, `validate` and `hyperopt` apply it
+with `--enable-dynamic-pairlist`; `paper` and `trade` always. Only new entries are limited: an open trade goes on when its pair leaves the list. Plugins that need the live exchange
+(`SpreadFilter`, `PrecisionFilter`, `DelistFilter`, `FullTradesFilter`, `MarketCapPairList`, `PerformanceFilter`, `RemotePairList`, `ProducerPairList`, `CrossMarketPairList`) are refused by name.
+The order of the list does not rank entries: slots go in the order of your `--pairs`.
 
 ## Protections
 A strategy lists them as Freqtrade does:

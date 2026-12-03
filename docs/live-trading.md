@@ -74,9 +74,14 @@ stoploss = -0.10
   written in the journal and retried each cycle; the bot's own candle-close stop still applies.
 - **Tested against a simulated exchange only.** The exact Binance parameters of `STOP_LOSS_LIMIT` have not been tried on its test network: try it there first.
 
+## The bot's trade history
+The journal is the database: `live/journal-sandbox.jsonl` (or `-live`). `backproof show-trades` (`--live` for the real-money journal) rebuilds the trades from the fills (a trade opens with a buy and closes when what it bought has been sold,
+partial sales included; a few grains left by rounding do not keep it open) and prints the closed ones with profit, ratio and duration, and the open ones. Telegram answers `/trades`, `/daily`, `/weekly`,
+`/monthly`, `/performance`, `/profit` and `/status` from the same figures (UTC days, weeks starting Monday).
+
 ## Telegram
 Put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env` (bot from @BotFather). `trade` then sends a message for each order, each difference with the
 exchange, a STOP, and when it stops on an error. It also answers Freqtrade's commands, **from that one chat only** (other chats are ignored):
-`/status` `/count` `/balance` `/profit` `/stopentry` `/startentry` `/forceexit <pair|all>` `/stop` `/start` `/help` `/version`.
+`/status` (open trades with their profit) `/trades [n]` `/daily` `/weekly` `/monthly [n]` `/performance` `/count` `/balance` `/profit` `/stopentry` `/startentry` `/forceexit <pair|all>` `/stop` `/start` `/help` `/version`.
 No command changes a setting, reads a key or buys; `/forceexit` sells only what the bot holds. Messages sent while the bot was off are forgotten at
 startup. A failed notice never stops the bot and never shows the token. Use a **private chat** with your bot: in a group, any member could send commands. `/stop` pauses the orders and the bot keeps running (`/start` resumes; a STOP file made by hand is deleted by hand); `/forceexit` is refused while stopped. Anyone who controls your Telegram account controls these commands: protect it.
