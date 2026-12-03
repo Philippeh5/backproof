@@ -1487,8 +1487,8 @@ def _directory(a):
 def run_setup(a):
     """`backproof setup`: the first-run questions (settings, keys, data, a first strategy)."""
     from backproof import wizard
-    if not _is_tty():
-        raise UsageError("setup asks questions: run it in a terminal (or use the web page: `backproof web`, or `backproof new-config` with options)")
+    if getattr(a, "json", False) or not _is_tty():
+        raise UsageError("setup asks questions: run it in a terminal, without --json (or use the web page: `backproof web`, or `backproof new-config` with options)")
     root = _directory(a)
     if not (root / "backproof.json").is_file():
         create(root)
@@ -1510,8 +1510,8 @@ def run_build_strategy(a):
     """`backproof build-strategy [NAME]`: a strategy without code, from questions or an example."""
     from backproof import wizard
     from backproof.workspace import Workspace
-    if not _is_tty() and not a.preset:
-        raise UsageError("build-strategy asks questions: run it in a terminal, or pass --preset (" + ", ".join(rules.PRESETS) + ") and a name")
+    if (getattr(a, "json", False) or not _is_tty()) and not a.preset:
+        raise UsageError("build-strategy asks questions: run it in a terminal (not with --json), or pass --preset (" + ", ".join(rules.PRESETS) + ") and a name")
     root = _directory(a)
     Workspace(root)
     if a.preset and not a.name:
