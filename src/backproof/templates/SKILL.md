@@ -5,7 +5,7 @@ description: Backtest trading strategies and try to prove the results wrong (loo
 
 # backproof for agents
 
-Always pass `--json`. Point to the user directory with `--dir PATH` or `BACKPROOF_DIR`. No command ever prompts.
+Always pass `--json`. Point to the user directory with `--dir PATH` or `BACKPROOF_DIR`. No command you run should prompt: never run `setup` (it asks for keys) or `build-strategy` without `--preset`; use the files and options below.
 
 Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says which checks) · `2` fix the call (message in `error`) ·
 `3` unexpected error, usually inside a strategy file.
@@ -14,7 +14,8 @@ Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says whic
 |---|---|
 | Set up | `backproof init DIR` (synthetic demo data: `DEMO_A`, `DEMO_B`, `DEMO_C`; download real data before drawing any conclusion) |
 | Discover | `backproof list-strategies`, `backproof list-data`, `backproof COMMAND --help` |
-| Write a strategy | `backproof new-strategy MyIdea`, then edit `strategies/myidea.py` |
+| Write a strategy | `backproof new-strategy MyIdea`, then edit `strategies/myidea.py`; **without code**: a file `strategies/MyIdea.rules.json` (docs/no-code.md) or `build-strategy MyIdea --preset rsi_dip` |
+| Check the installation | `backproof doctor` (names of keys that are set, never their values) |
 | Data | `backproof download-data --exchange kraken --pairs BTC/USD --timeframes 1h --days 90` (`list-exchanges`, `list-pairs`), or drop a CSV (date,open,high,low,close,volume) in `data/`; `BTCUSDT` still means Binance spot |
 | Backtest, compare | `backproof backtest -s MyIdea --param lookback=30`, `backproof compare -s A B` |
 | Several pairs | `backtest -s X --pairs A/B C/D --timeframe 1h --max-open-trades 2 --stake-amount 100` (check it with `validate -s X --pairs ...`; see docs/backtesting.md) |
@@ -32,7 +33,10 @@ Exit codes: `0` done · `1` `validate` rejected the strategy (the JSON says whic
 | Model stability | `ml-cv` (purged cross-validation; not a trading simulation) |
 | Several markets | `backtest -s X --symbols A B C`, `validate` (seven checks apply, `fill_detail` is n/a), `optimize`, `walk-forward`, `overfit` the same; no stops |
 | Tools | `price`, `iv`, `surface`, `hedge`, `garch`, `pairs A B`, `cointegration A B`, `portfolio A B C`, `var`, `regimes` |
-| Web page | `backproof web` (this machine only; do not start it unless asked) |
+| Reports again | `backproof list-reports`, `backproof show-report NAME` |
+| Do the entries carry information? | `backproof signal-test -s X --pairs A/B --horizon 5` |
+| Is a strategy stable whatever the start? | `backproof recursive-analysis -s X --pairs A/B` |
+| Web page | `backproof web` (this machine only; do not start it unless asked; never with `--allow-keys`) |
 
 Reports are written to `DIR/results/` (JSON, Markdown, PNG).
 

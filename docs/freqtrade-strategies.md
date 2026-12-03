@@ -37,7 +37,7 @@ bar open nothing; `startup_candle_count`; `timeframe`; `minimal_roi`, `stoploss`
 `populate_buy_trend` / `populate_sell_trend` and the `buy` / `sell` columns.
 
 ## What is not run (refused by name, never ignored)
-`custom_entry_price`, `custom_exit_price` (they need limit-order fills in the backtest),
+`custom_exit_price` (an exit at a chosen price),
 `leverage`, `bot_loop_start`, `order_filled`; the settings `exit_profit_only`, `ignore_roi_if_entry_signal`.
 Other TA-Lib functions, `pandas_ta` and `technical` are not provided: install them yourself, or compute the indicator with pandas.
 
@@ -59,6 +59,11 @@ Numbers will not match Freqtrade to the cent: fills inside a bar differ in place
   **Not called for stop-loss exits** (`stop_loss`, `trailing_stop_loss`): a stop cannot be refused.
 - `custom_stake_amount(pair, current_time, current_rate, proposed_stake, min_stake, max_stake, leverage, entry_tag, side)`: the stake of the entry; 0 is no trade, None keeps the proposal, it never exceeds the cash.
 Orders in the backtest are market orders at the open, so `order_type` is `"market"` and `time_in_force` `"GTC"`.
+
+## Limit entries
+`custom_entry_price(pair, trade, current_time, proposed_rate, entry_tag, side)` makes the entry a limit order: the price is looked at when the entry would open (`trade` is None; `proposed_rate` is the open of the bar).
+It fills at the open if the price is at or above it (for a buy), at the price if the bar's low reaches it, and not at all otherwise (counted as "limit entries the price never reached"; an entry signal is a single event, so it is gone). A limit fill has no slippage.
+**Not run by `trade` yet**: the live price comes from `entry_pricing` ([live-trading.md](live-trading.md)); the live bot refuses a strategy that defines it.
 
 ## Adding to and cutting a position
 `position_adjustment_enable = True` and `adjust_trade_position(trade, current_time, current_rate, current_profit, min_stake, max_stake, current_entry_rate, current_exit_rate, current_entry_profit, current_exit_profit)`:

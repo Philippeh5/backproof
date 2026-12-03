@@ -103,7 +103,7 @@ def from_env(root, say=print):
 
 MARK = "stopped from Telegram\n"
 HELP = ("/status open trades · /trades [n] last closed · /daily /weekly /monthly [n] · /performance by pair · /balance free money · /profit realised profit · /count open trades · "
-        "/stopentry no new trade · /startentry again · /forceexit <pair|all> sell what the bot holds · /stop no order at all · /start orders again · /help")
+        "/whitelist /blacklist · /stopentry no new trade · /startentry again · /forceexit <pair|all> sell what the bot holds · /stop no order at all · /start orders again · /help")
 
 
 class Control:
@@ -124,6 +124,14 @@ class Control:
                 return HELP
             if name == "/version":
                 return f"backproof {self.version}"
+            if name in ("/whitelist", "/blacklist"):
+                from backproof.workspace import Workspace
+                try:
+                    config = Workspace(self.stop_file.parent).config["exchange"]
+                except Exception as e:
+                    return f"could not read the settings: {type(e).__name__}"
+                names = config["pair_whitelist"] if name == "/whitelist" else config["pair_blacklist"]
+                return (f"{len(names)}: " + ", ".join(names)) if names else "empty"
             if name == "/count":
                 return f"open trades: {len(held)} of {self.limits.max_open}"
             if name in ("/status", "/trades", "/daily", "/weekly", "/monthly", "/performance"):

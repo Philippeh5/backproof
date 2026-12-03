@@ -7,11 +7,10 @@ closed (a stop, a target, a signal) is sold at the market; an entry wanted at th
 """
 import json
 import os
-import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from backproof import data, download, ids, live, orders, trades
@@ -83,7 +82,7 @@ def check_fresh(frames, timeframe, max_age, at):
             raise UsageError(f"{pair}: the last candle opened at {frame.index[-1]} and closed {late} ago: the data is stale, nothing is sent")
 
 
-def cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, state, stop, max_slippage=None, max_age=2, refresh=True, at=None, say=print, control=None):
+def cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, state, stop, max_slippage=None, max_age=2, refresh=True, at=None, say=print, control=None, equity_stop=None):
     """One pass. Returns what happened. `rules`: trade settings for the replay (the stake and the slots are the same as the limits)."""
     from backproof.commands import instance
     at = at if at is not None else now()
@@ -153,6 +152,16 @@ def cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, stat
                     say(f"  {p}: the stop order was not placed (see the journal)")
     held_after = {p: u for p, u in live.Book(journal).positions().items() if p not in prices or not live.dust(venue, p, u, prices[p])}
     odd = live.reconcile({p: 1 for p in in_replay}, held_after)
+    stopped = None
+    if equity_stop:  # the profit of the bot (closed and open trades) fell this far from its best: no more orders until the owner looks and removes the STOP file
+        closed, open_ = live.Book(journal).trades(lambda p, u: p in prices and live.dust(venue, p, u, prices[p]))
+        curve = np.cumsum([t["profit"] for t in closed]) if closed else np.array([0.0])
+        unrealised = sum(t["units"] * prices[t["pair"]] - t["cost"] for t in open_ if t["pair"] in prices)
+        now_pnl, peak = float(curve[-1] + unrealised), max(0.0, float(curve.max()))
+        if peak - now_pnl >= equity_stop:
+            stopped = {"peak": peak, "now": now_pnl, "limit": equity_stop}
+            Path(stop).write_text("equity stop: the profit fell too far from its best\n")
+            say(f"  EQUITY STOP: the profit fell from {peak:+,.2f} to {now_pnl:+,.2f} (limit {equity_stop:g}); a STOP file was written: nothing more is sent until you delete it")
     journal.add(client_id=f"cycle-{bar}", outcome="cycle", bar=bar, wanted=wanted, orders=len(planned.orders), skipped=[list(s) for s in planned.skipped])
     return {"bar": bar, "orders": [o._asdict() for o in sent], "outcomes": outcomes, "skipped": planned.skipped, "held": held_after, "differences": odd,
-            "lost_today": live.Book(journal).lost_today()}
+            "lost_today": live.Book(journal).lost_today(), "equity_stop": stopped}

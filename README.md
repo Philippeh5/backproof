@@ -10,23 +10,52 @@ search that fitted the past. It is a research tool: it uses public data, needs n
 ## Quick start
 
 ```bash
-git clone https://github.com/Philippeh5/backproof && cd backproof
-pip install .
-
-backproof init my_research          # synthetic demo data and example strategies
-cd my_research
-backproof backtest -s SmaCross
-backproof validate -s SmaCross      # the important one
+pip install git+https://github.com/Philippeh5/backproof     # Python 3.10 or later
+backproof init my_research && cd my_research                # demo data and example strategies
 ```
 
-Python 3.10 or later. Everything above works offline. The demo data (`DEMO_A`, `DEMO_B`, a made-up option chain) is generated on
-your machine and is not market data. For real prices:
+**In your browser, no code.**
+
+```bash
+backproof web          # then open the address it prints
+```
+
+The page walks you through it: your settings and candles (*Start*), a strategy made of indicators and conditions without writing code (*Build a strategy*), then a step-by-step *Run* that backtests,
+validates or searches settings, and shows the exact command it ran. A short *Guide* explains the words. The page never starts a trade.
+
+**In a terminal.**
+
+```bash
+backproof setup                      # questions: exchange, pairs, bar length, stake; keys go to .env; offers the data and a first strategy
+backproof build-strategy             # a strategy without code, from questions or an example (--preset rsi_dip)
+backproof form backtest              # the backtest, asking only what you did not say
+backproof validate -s SmaCross       # the important one
+backproof doctor                     # what is installed, set and missing, with the fix
+```
+
+Everything above works offline with the demo data (`DEMO_A`, `DEMO_B`, a made-up option chain): it is generated on your machine and is not market data. For real prices:
 
 ```bash
 backproof download-data BTCUSDT ETHUSDT --start 2019-01-01   # Binance public data, no account
 backproof backtest -s SmaCross --symbol BTCUSDT
 backproof download-options && backproof surface --file deribit_btc_options.csv
 ```
+
+## Documentation
+
+| Page | What it covers |
+|---|---|
+| [docs/getting-started.md](docs/getting-started.md) | From nothing to a checked result in half an hour |
+| [docs/no-code.md](docs/no-code.md) | Strategies without code: indicators, conditions, the rules file, examples |
+| [docs/backtesting.md](docs/backtesting.md) | Backtests on several pairs: exits, fills, protections, slots |
+| [docs/validation.md](docs/validation.md) | The eight checks and how to read the verdict |
+| [docs/hyperopt.md](docs/hyperopt.md) | Searching settings honestly: spaces, losses, data kept out |
+| [docs/data.md](docs/data.md) | Downloading candles, formats, keys in `.env` |
+| [docs/forms.md](docs/forms.md) | One form for backtest, validate, hyperopt, trade and ai |
+| [docs/freqtrade-strategies.md](docs/freqtrade-strategies.md) | Running strategies written for Freqtrade, callbacks, pairlists, protections |
+| [docs/freqtrade-parity.md](docs/freqtrade-parity.md) | What is the same as Freqtrade, what differs, what is missing |
+| [docs/live-trading.md](docs/live-trading.md) | Paper and live trading on Binance spot, Telegram, safety |
+| [docs/ai.md](docs/ai.md), [docs/stress.md](docs/stress.md), [docs/strategies.md](docs/strategies.md) | Models that retrain, fragility tests, writing strategies in Python |
 
 ## What validate does
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.23.0
+- **Onboarding.** `backproof setup` (questions: exchange, pairs, bar length, stake; keys go to `.env` without echo; offers the data and a first strategy) and a web page with *Start*, *Build a strategy*, a step-by-step *Run* and a *Guide*.
+  The page writes settings, and keys only when started with `--allow-keys` (write only: it never shows them back); it still never starts a trade.
+- **Strategies without code**: `strategies/<Name>.rules.json` (indicators, conditions, crosses, stop and target), checked and run by a fixed engine in every mode; `build-strategy` and the web builder; five examples (docs/no-code.md).
+- `validate` is a mode of `form` and of the web form; `GET /api/coverage` says which candle files exist.
+- `trade --equity-stop AMOUNT`: a STOP file when the bot's profit falls that far from its best.
+- `custom_entry_price`: limit entries in backtest, validate, hyperopt and paper (filled if the bar reaches the price; live `trade` refuses it for now).
+- Reports: expectancy, SQN, streaks, time in a trade, drawdown dates, best and worst day, long/short split; hyperopt reports open in the page with charts (progress, plateau or spike per parameter).
+- `signal-test`: do the entry signals carry information? (average return after a signal against random bars, permutation p-value).
+- Hardening after a sixth independent trial: a bad rules file is refused before it is written and listed with its reason (it no longer breaks the other strategies); unknown keys in a rules file are refused; the `breakout` example can trade (`highest` and `lowest` look at the bars before the current one);
+  the grid of a rules strategy stays under what `validate` accepts; a number 0 is kept in generated commands (`--fee 0`, `--holdout 0`); settings are saved one at a time and written in one step; `setup` checks every answer before writing anything;
+  `build-strategy` never replaces a strategy silently; `.env` is created readable by you only; Freqtrade callbacks are called by keyword; partial exits no longer inflate the win rate; a losing best epoch is not saved by hyperopt.
+- `doctor` (installation, settings, data, keys by name), `--fee`, `list-reports`, `show-report`, `recursive-analysis`, Telegram `/whitelist` and `/blacklist`.
+
 ## 0.22.0
 - Trade history of the live bot rebuilt from its journal: `show-trades`, and the Telegram commands `/trades`, `/daily`, `/weekly`, `/monthly`, `/performance`, a fuller `/profit` and a `/status` with the profit of each open trade.
 

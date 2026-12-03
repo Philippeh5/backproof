@@ -72,3 +72,9 @@ skill: read it together with `random_timing` and buy and hold.
 table of positions in time; the later data is compared with equal weights held; perturbation adds independent noise to each
 market, which also loosens the links between them, so it is a harsher test for strategies that rely on those links. Stops are not
 supported there, so `fill_detail` is "n/a": seven checks apply.
+
+
+## The signal test
+
+`backproof signal-test -s X --pairs A/B C/D --horizon 5` looks at the entry signals alone: the average return over the next 5 bars after each entry, minus the average of all bars (so a rising market does not count), and how often random bars do as well
+(a permutation test, `--runs 2000`). It says nothing about costs, stops or slots: it asks only whether the entries carry information. A strategy whose entries show none has nothing for hyperopt to find.

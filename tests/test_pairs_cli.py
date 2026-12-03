@@ -299,3 +299,75 @@ def test_the_best_epoch_is_saved_and_used_by_the_next_runs_until_the_file_is_del
         assert again["exported_parameters"] is None and json.loads(saved.read_text()) == {"params": {"fast": 3}}
     finally:
         saved.unlink(missing_ok=True)
+
+
+def test_a_hyperopt_run_leaves_a_report_the_web_page_can_open_with_charts(pairs):
+    code, found = hyperopt(pairs, "--holdout", "0", "--spaces", "buy", "roi", "stoploss")
+    stem = Path(found["report"]).stem
+    assert code == 0 and (Path(pairs) / "results" / f"{stem}.md").is_file() and found["charts"] and found["charts"][0]["type"] == "xy"
+    from backproof import web
+    from backproof.workspace import Workspace
+    page = web.App(Workspace(pairs)).report(stem)
+    assert page and "Hyperopt of SmaCross" in page["text"] and page["data"]["charts"]
+
+
+def test_fee_changes_the_result_for_one_run_and_is_checked(pairs):
+    cheap = json.loads(run(pairs, "backtest", "-s", "SmaCross", "--pairs", "BTC/USDT", "--fee", "0", "--json")[1])
+    dear = json.loads(run(pairs, "backtest", "-s", "SmaCross", "--pairs", "BTC/USDT", "--fee", "0.01", "--json")[1])
+    assert cheap["profit"] > dear["profit"] and cheap["settings"]["fee"] == 0 and dear["settings"]["fee"] == 0.01
+    assert run(pairs, "backtest", "-s", "SmaCross", "--pairs", "BTC/USDT", "--fee", "0.5", "--json")[0] == 2
+    assert json.loads((Path(pairs) / "backproof.json").read_text())["fee"] == 0.001  # the file is not changed
+
+
+def test_reports_can_be_listed_and_shown_again(pairs):
+    run(pairs, "backtest", "-s", "SmaCross", "--pairs", "BTC/USDT")
+    listed = json.loads(run(pairs, "list-reports", "--json")[1])
+    assert any(r["name"].startswith("backtest_SmaCross") for r in listed)
+    code, out = run(pairs, "show-report", listed[0]["name"], "--json")
+    assert code == 0 and json.loads(out)["name"] == listed[0]["name"]
+    name = next(r["name"] for r in listed if r["name"].startswith("backtest_SmaCross"))
+    assert "SmaCross on 1 pairs" in run(pairs, "show-report", name)[1]
+    assert run(pairs, "show-report", "nope", "--json")[0] == 2
+
+
+def test_recursive_analysis_tells_a_strategy_that_depends_on_its_history_from_one_that_does_not(pairs):
+    folder = Path(pairs)
+    (folder / "strategies" / "RecursiveEma.rules.json").write_text(json.dumps({
+        "name": "RecursiveEma", "indicators": [{"id": "e", "type": "ema", "period": 30}],
+        "entry": {"match": "all", "conditions": [{"left": "close", "op": ">", "right": "e"}]}, "exit": {"match": "all", "conditions": [{"left": "close", "op": "<", "right": "e"}]}}))
+    try:
+        steady = json.loads(run(pairs, "recursive-analysis", "-s", "SmaCross", "--pairs", "BTC/USDT", "--json")[1])
+        assert steady["stable"] and 50 <= steady["warm_up_bars"] <= 110 and steady["rows"]  # the 100-bar average forgets what came before it; only its own warm-up differs
+        code, out = run(pairs, "recursive-analysis", "-s", "RecursiveEma", "--pairs", "BTC/USDT", "--json")
+        found = json.loads(out)
+        assert found["rows"] and all(r["bars_differing"] >= 0 for r in found["rows"]) and code in (0, 1)  # an EMA keeps a trace of its start: it may differ for some bars
+        assert max(r["bars_until_same"] for r in found["rows"]) < 400  # and the trace fades
+    finally:
+        (folder / "strategies" / "RecursiveEma.rules.json").unlink(missing_ok=True)
+
+
+def test_signal_test_separates_a_signal_with_information_from_a_random_one(pairs, tmp_path):
+    import numpy as np
+    import pandas as pd
+    folder = Path(pairs)
+    rng = np.random.default_rng(11)
+    n = 1500
+    shock = rng.normal(0, 0.01, n)
+    close = 100 * np.exp(np.cumsum(shock))
+    idx = pd.date_range("2020-01-01", periods=n, freq="D", name="date")
+    opening = np.r_[close[0], close[:-1]]
+    pd.DataFrame({"open": opening, "high": np.maximum(opening, close) * 1.001, "low": np.minimum(opening, close) * 0.999, "close": close, "volume": 1.0}, index=idx).to_csv(folder / "data" / "XYZUSDT.csv")
+    # a signal built to be right: it is long when the NEXT days rise (it looks ahead on purpose, so the test must find "information")
+    (folder / "strategies" / "Oracle.py").write_text("from backproof.strategy import Strategy\n\n\nclass Oracle(Strategy):\n    def prepare(self, prices):\n        c = prices['close'].to_numpy()\n"
+                                                      "        self.up = {d: (c[min(i + 3, len(c) - 1)] > c[i]) for i, d in enumerate(prices.index)}\n\n    def on_bar(self, bar):\n        return 1.0 if self.up[bar.date] else 0.0\n")
+    (folder / "strategies" / "Coin.py").write_text("from backproof.strategy import Strategy\n\n\nclass Coin(Strategy):\n    def setup(self):\n        import random\n        self.r = random.Random(5)\n\n    def on_bar(self, bar):\n        return 1.0 if self.r.random() < 0.5 else 0.0\n")
+    try:
+        good = json.loads(run(pairs, "signal-test", "-s", "Oracle", "--pairs", "XYZ/USDT", "--json")[1])
+        bad = json.loads(run(pairs, "signal-test", "-s", "Coin", "--pairs", "XYZ/USDT", "--json")[1])
+        assert good["p_value"] < 0.05 and good["excess_return"] > 0 and "some information" in good["verdict"]
+        assert bad["p_value"] > 0.05 and "no information" in bad["verdict"]
+        assert run(pairs, "signal-test", "-s", "SmaCross", "--pairs", "BTC/USDT", "--horizon", "5000", "--json")[0] in (2, 3)
+    finally:
+        for name in ("Oracle.py", "Coin.py"):
+            (folder / "strategies" / name).unlink(missing_ok=True)
+        (folder / "data" / "XYZUSDT.csv").unlink(missing_ok=True)

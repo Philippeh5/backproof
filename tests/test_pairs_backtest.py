@@ -204,3 +204,27 @@ def test_a_slot_freed_inside_a_bar_is_used_from_the_next_bar():
     (stopped,) = [t for t in result.trades if t.pair == "A/B"]
     assert stopped.left == DAYS[2] and stopped.reason == "stop_loss"
     assert result.open[0]["pair"] == "C/D" and result.open[0]["entered"] == DAYS[3]  # not DAYS[2]
+
+
+def test_more_figures_are_computed_from_the_trades_and_the_equity():
+    import pandas as pd
+    from backproof import trades as tr
+    T = tr.Trade
+    d = pd.Timestamp
+    rows = [T("A/B", 1, d("2024-01-01"), d("2024-01-02"), 10, 11, 1, 100, 0, 10.0, 0.10, "exit_signal", 1440),
+            T("A/B", 1, d("2024-01-03"), d("2024-01-05"), 10, 9, 1, 100, 0, -10.0, -0.10, "stop_loss", 2880),
+            T("A/B", 1, d("2024-01-06"), d("2024-01-07"), 10, 12, 1, 100, 0, 20.0, 0.20, "roi", 1440),
+            T("C/D", -1, d("2024-01-08"), d("2024-01-09"), 10, 9, 1, 100, 0, 5.0, 0.05, "exit_signal", 1440)]
+    equity = pd.Series([100, 110, 110, 99, 99, 119, 119, 124.0, 124.0], index=pd.date_range("2024-01-01", periods=9, freq="D"))
+    m = tr.more_stats(rows, equity)
+    assert m["expectancy"] == pytest.approx(6.25) and m["expectancy_ratio"] == pytest.approx(0.0625)
+    assert m["max_consecutive_wins"] == 2 and m["max_consecutive_losses"] == 1 and m["long_trades"] == 3 and m["short_trades"] == 1 and m["short_profit"] == 5.0
+    assert m["average_win"] == pytest.approx((0.10 + 0.20 + 0.05) / 3) and m["average_loss"] == pytest.approx(-0.10)
+    assert m["minutes_winners"] == pytest.approx(1440) and m["minutes_losers"] == pytest.approx(2880)
+    assert m["drawdown_from"].startswith("2024-01-02") and m["drawdown_low"].startswith("2024-01-04") and m["drawdown_days"] == pytest.approx(2.0)
+    assert m["longest_under_water_days"] == pytest.approx(3.0)  # last at the peak on the 3rd, back above it on the 6th
+    assert m["best_day"] == pytest.approx(119 / 99 - 1) and m["worst_day"] == pytest.approx(99 / 110 - 1)
+    ratio = [0.10, -0.10, 0.20, 0.05]
+    import numpy as np
+    assert m["sqn"] == pytest.approx(2 * np.mean(ratio) / np.std(ratio, ddof=1))
+    assert tr.more_stats([], None) == {}

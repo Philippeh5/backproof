@@ -14,7 +14,7 @@ import pandas as pd
 
 from backproof.strategy import Strategy
 
-REFUSED_METHODS = ("custom_entry_price", "custom_exit_price", "leverage", "bot_loop_start", "bot_start", "order_filled", "custom_roi",
+REFUSED_METHODS = ("custom_exit_price", "leverage", "bot_loop_start", "bot_start", "order_filled", "custom_roi",
                    "check_entry_timeout", "check_exit_timeout", "adjust_order_price", "adjust_entry_price", "adjust_exit_price", "plot_annotations")
 
 

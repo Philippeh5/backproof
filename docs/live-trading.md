@@ -79,6 +79,10 @@ The journal is the database: `live/journal-sandbox.jsonl` (or `-live`). `backpro
 partial sales included; a few grains left by rounding do not keep it open) and prints the closed ones with profit, ratio and duration, and the open ones. Telegram answers `/trades`, `/daily`, `/weekly`,
 `/monthly`, `/performance`, `/profit` and `/status` from the same figures (UTC days, weeks starting Monday).
 
+## An equity stop
+`trade --equity-stop 200`: when the bot's profit (closed and open trades, in the quote currency) falls 200 from its best, it writes the `STOP` file and a Telegram message tells you. Nothing more is sent
+until you look and delete the file; open positions are left as they are. It is a safety net on top of the strategy's own stops, not a replacement.
+
 ## Telegram
 Put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env` (bot from @BotFather). `trade` then sends a message for each order, each difference with the
 exchange, a STOP, and when it stops on an error. It also answers Freqtrade's commands, **from that one chat only** (other chats are ignored):

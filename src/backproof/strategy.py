@@ -110,6 +110,17 @@ def load_all(ws, twice=None):
                         twice.setdefault(name, [where[name]]).append(path.name)
                 else:
                     found[name], where[name] = obj, path.name
+    for path in sorted(ws.strategies.glob("*.rules.json")):  # strategies without code
+        try:
+            from backproof import rules
+            obj = rules.load_file(path)
+        except Exception as e:  # a broken file must never hide the others
+            errors[path.name] = str(e) if isinstance(e, UsageError) else f"{type(e).__name__}: {e}"
+            continue
+        if obj.__name__ in found:
+            errors[path.name] = f"strategy name {obj.__name__} is already used in {where[obj.__name__]}: rename one of them"
+        else:
+            found[obj.__name__], where[obj.__name__] = obj, path.name
     return found, errors
 
 
@@ -158,7 +169,7 @@ def with_stored_parameters(ws, cls):
     unknown = [k for k in params if k not in cls.params]
     if unknown:
         raise UsageError(f"{path.name} sets {', '.join(unknown)}, which {cls.__name__} no longer has: delete the file or run `hyperopt` again")
-    print(f"note: using the parameters saved in {path.name} (delete the file to go back to the strategy's own)", file=sys.stderr)
+    print(f"note: using the settings saved in {path.name} (its parameters here; its exits and open-trades limit in the multi-pair modes). Delete the file to go back to the strategy's own.", file=sys.stderr)
     patched = type(cls.__name__, (cls,), {"params": {**cls.params, **params}})
     patched.__module__ = cls.__module__
     return patched

@@ -100,7 +100,7 @@ def test_parameters_become_strategy_parameters_with_a_grid_and_a_value():
     assert S().a.value == 4 and S.a.value == 4  # the class keeps its default: a search does not leak between runs
 
 
-@pytest.mark.parametrize("name", ["custom_entry_price", "custom_exit_price", "leverage", "custom_roi", "bot_start", "check_entry_timeout", "adjust_order_price"])
+@pytest.mark.parametrize("name", ["custom_exit_price", "leverage", "custom_roi", "bot_start", "check_entry_timeout", "adjust_order_price"])
 def test_what_is_not_run_is_refused_by_name(name):
     cls = type("Bad", (IStrategy,), {name: lambda self, *a, **k: None})
     with pytest.raises(ValueError, match=name):
@@ -431,3 +431,54 @@ def test_a_stop_cannot_be_refused():
             return False
     result = run_rows(S, [(10, 10, 10, 10), (10, 10, 10, 10), (8, 8, 8, 8), (8, 8, 8, 8)])
     assert result.trades and result.trades[0].reason == "stop_loss"
+
+
+def test_a_custom_entry_price_is_a_limit_order_filled_only_if_the_bar_reaches_it():
+    prices = []
+
+    class S(Signals):
+        ENTER, LEAVE = (0, 4), (2,)
+        stoploss = -0.9
+
+        def custom_entry_price(self, pair, trade, current_time, proposed_rate, entry_tag, side, **kwargs):
+            prices.append((trade, proposed_rate, side))
+            return proposed_rate * 0.95  # 5% under the open
+    rows = [(10, 10, 10, 10), (10, 10.2, 9.0, 9.8),    # bar 1: the entry order of bar 0's signal: open 10, low 9.0 reaches 9.5: filled at 9.5, no slippage
+            (10, 10, 10, 10), (10, 10, 10, 10), (10, 10.1, 9.9, 10),   # signal on bar 4 would enter on bar 5
+            (10, 10.1, 9.8, 10), (10, 10, 10, 10)]       # bar 5: low 9.8 does not reach 9.5: not filled
+    result = run_rows(S, rows)
+    assert len(result.trades) == 1 and result.trades[0].entry == pytest.approx(9.5) and result.trades[0].entered == pd.Timestamp("2024-01-02") and not result.open
+    assert result.skipped["unfilled"] == 1 and prices[0] == (None, 10.0, "long")
+
+    class Above(S):
+        def custom_entry_price(self, pair, trade, current_time, proposed_rate, entry_tag, side, **kwargs):
+            return proposed_rate * 1.05  # a limit above the open fills at the open
+    assert run_rows(Above, rows).trades[0].entry == 10.0
+
+
+def test_callbacks_are_called_by_keyword_like_freqtrade_so_a_short_signature_with_kwargs_works():
+    seen = []
+
+    class S(Signals):
+        ENTER = (0,)
+        stoploss = -0.5
+        use_custom_stoploss = True
+        position_adjustment_enable = True
+
+        def custom_stoploss(self, pair, current_profit, **kwargs):
+            seen.append(("stop", sorted(kwargs)))
+            return None
+
+        def custom_exit(self, pair, trade, **kwargs):
+            seen.append(("exit", pair))
+
+        def confirm_trade_entry(self, pair, rate, **kwargs):
+            return True
+
+        def custom_stake_amount(self, pair, proposed_stake, **kwargs):
+            return proposed_stake
+
+        def adjust_trade_position(self, trade, current_rate, **kwargs):
+            return None
+    run_rows(S, [(10, 10, 10, 10)] * 5)
+    assert any(k == "stop" for k, _ in seen) and ("exit", "A/B") in seen

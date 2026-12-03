@@ -8,7 +8,7 @@ import sys
 from backproof import __version__, commands
 from backproof.workspace import UsageError, Workspace
 
-NEEDS_NO_WORKSPACE = {"init", "price", "iv", "skill", "list-exchanges", "list-hyperoptloss", "tree"}
+NEEDS_NO_WORKSPACE = {"init", "setup", "build-strategy", "doctor", "price", "iv", "skill", "list-exchanges", "list-hyperoptloss", "tree"}
 
 
 def positive(text):
@@ -125,6 +125,7 @@ def build_parser():
     g.add_argument("--timerange", help="YYYYMMDD-YYYYMMDD, YYYYMMDD- or -YYYYMMDD; the end is exclusive")
     g.add_argument("--max-open-trades", type=positive, help="trades open at once (default: backproof.json, 3)")
     g.add_argument("--stake-amount", help="money committed to each trade, or unlimited (default: backproof.json)")
+    g.add_argument("--fee", type=float, help="fee per trade for this run, a fraction: 0.001 is 0.1% (default: backproof.json)")
     g.add_argument("--breakdown", nargs="+", choices=("day", "week", "month"), help="closed profit by day, week or month")
     g.add_argument("--export", choices=("trades",), help="write every trade to a CSV file in results/")
     g.add_argument("--enable-protections", action="store_true", help="apply the `protections` of the strategy (StoplossGuard, MaxDrawdown, CooldownPeriod, LowProfitPairs)")
@@ -143,6 +144,7 @@ def build_parser():
     g.add_argument("--timerange", help="YYYYMMDD-YYYYMMDD, YYYYMMDD- or -YYYYMMDD; the end is exclusive")
     g.add_argument("--max-open-trades", type=positive, help="trades open at once (default: backproof.json, 3)")
     g.add_argument("--stake-amount", help="money committed to each trade, or unlimited (default: backproof.json)")
+    g.add_argument("--fee", type=float, help="fee per trade for this run, a fraction (default: backproof.json)")
     g.add_argument("--set", action="append", metavar="NAME=VALUE", help="an exit setting of the strategy, in JSON (repeatable)")
     g.add_argument("--enable-protections", action="store_true", help="apply the `protections` of the strategy")
     g.add_argument("--enable-dynamic-pairlist", action="store_true", help="apply the `pairlists` of backproof.json")
@@ -154,6 +156,7 @@ def build_parser():
                              ("--timeframe", None, "bar length"), ("--timerange", None, "YYYYMMDD-YYYYMMDD; the end is exclusive"),
                              ("--max-open-trades", positive, "trades open at once"), ("--stake-amount", None, "money committed to each trade, or unlimited")):
         p.add_argument(flag, nargs="+" if flag == "--pairs" else None, type=kind, help=text)
+    p.add_argument("--fee", type=float, help="fee per trade for this run, a fraction (default: backproof.json)")
     p.add_argument("--set", action="append", metavar="NAME=VALUE", help="fix an exit setting, in JSON (repeatable)")
     p.add_argument("--enable-protections", action="store_true", help="apply the `protections` of the strategy")
     p.add_argument("--enable-dynamic-pairlist", action="store_true", help="apply the `pairlists` of backproof.json")
@@ -168,10 +171,10 @@ def build_parser():
     p.add_argument("--holdout", type=float, help="share of the period kept out of the search and used to check the best five (default 0.3)")
     p.add_argument("--print-all", action="store_true", help="show every epoch, not only the best ten")
     p = add("form", commands.run_form, "write the command of backtest, hyperopt, trade or ai by answering questions (the strategy and backproof.json give the rest)")
-    p.add_argument("mode", choices=("backtest", "hyperopt", "trade", "ai"))
+    p.add_argument("mode", choices=("backtest", "validate", "hyperopt", "trade", "ai"))
     p.add_argument("rest", nargs=argparse.REMAINDER, help="the options of that command, typed as usual; what is not given is asked (--print: only show the command; --all: ask everything; --no-ask)")
     p = add("form-spec", commands.form_spec, "the fields of a form with their defaults (used by the web page)")
-    p.add_argument("mode", choices=("backtest", "hyperopt", "trade", "ai"))
+    p.add_argument("mode", choices=("backtest", "validate", "hyperopt", "trade", "ai"))
     p.add_argument("-s", "--strategy")
     p = add("convert-data", commands.convert_data, "convert candle files between csv, json, parquet and feather (the engine reads csv)")
     p.add_argument("--format-from", choices=("csv", "json", "parquet", "feather"), default="csv")
@@ -181,6 +184,40 @@ def build_parser():
     p.add_argument("--overwrite", action="store_true", help="replace files that already exist in the new format")
     p = add("show-trades", commands.show_trades, "the closed and open trades of the live bot, from its journal")
     p.add_argument("--live", action="store_true", help="the real-money journal (default: the test network's)")
+    p = add("setup", commands.run_setup, "first-run questions: settings, keys (stored in .env), data, a first strategy without code")
+    p = add("build-strategy", commands.run_build_strategy, "create a strategy without code: questions, or an example with --preset")
+    p.add_argument("name", nargs="?", help="the name of the strategy")
+    p.add_argument("--force", action="store_true", help="with --preset, replace a strategy of that name if there is one")
+    p.add_argument("--preset", choices=("sma_cross", "rsi_dip", "breakout", "bollinger_reversion", "macd_trend"), help="save an example as it is, under that name")
+    p = add("recursive-analysis", commands.run_recursive, "does the strategy decide the same whatever amount of history it starts with?")
+    strategy(p)
+    g = p.add_argument_group("the pairs, as in backtest")
+    g.add_argument("--pairs", nargs="+", help="pairs to look at (default: the whitelist of backproof.json)")
+    g.add_argument("--exchange")
+    g.add_argument("--timeframe")
+    g.add_argument("--timerange", help="YYYYMMDD-YYYYMMDD")
+    g.add_argument("--max-open-trades", type=positive)
+    g.add_argument("--stake-amount")
+    g.add_argument("--set", action="append", metavar="NAME=VALUE", help="an exit setting of the strategy, in JSON")
+    p.set_defaults(symbols=None, detail=None)
+    add("doctor", commands.run_doctor, "check the installation, the settings, the data and the keys (names only), with the fix next to each problem")
+    p = add("signal-test", commands.run_signal_test, "do the entry signals carry information? (average return after a signal against random bars)")
+    strategy(p)
+    g = p.add_argument_group("the pairs, as in backtest")
+    g.add_argument("--pairs", nargs="+")
+    g.add_argument("--exchange")
+    g.add_argument("--timeframe")
+    g.add_argument("--timerange")
+    g.add_argument("--max-open-trades", type=positive)
+    g.add_argument("--stake-amount")
+    g.add_argument("--set", action="append", metavar="NAME=VALUE")
+    p.add_argument("--horizon", type=positive, default=5, help="bars to look at after a signal (default 5)")
+    p.add_argument("--runs", type=positive, default=2000, help="random draws for the p-value (default 2000)")
+    p.set_defaults(symbols=None, detail=None)
+    p = add("list-reports", commands.list_reports, "the saved reports, newest first")
+    p.add_argument("--limit", type=positive, default=30)
+    p = add("show-report", commands.show_report, "print a saved report again (the latest without a name)")
+    p.add_argument("name", nargs="?")
     p = add("hyperopt-list", commands.hyperopt_list, "past hyperopt results")
     p = add("hyperopt-show", commands.hyperopt_show, "the settings of one hyperopt epoch, and the command that runs them")
     p.add_argument("--name", help="a result of `hyperopt-list` (default: the latest)")
@@ -283,6 +320,7 @@ def build_parser():
     p.add_argument("--max-runs", type=positive, help="stop after this many cycles")
     p.add_argument("--every", type=int, help="seconds between cycles (default: the next bar plus 20 seconds)")
     p.add_argument("--max-slippage", type=float, default=None, help="optional: stop the cycle when a fill is this far (a fraction) from the expected price")
+    p.add_argument("--equity-stop", type=float, help="optional safety net: when the bot's profit (closed and open trades) falls this much from its best, in the quote currency, write the STOP file")
     p.add_argument("--max-age", type=positive, default=2, help="refuse candles older than this many bars (default 2)")
     p = add("kelly", commands.run_kelly, "the fraction of an account to risk: for a bet, a strategy or an asset")
     p.add_argument("--win-rate", type=float, help="for a bet: the probability of winning")
@@ -327,6 +365,7 @@ def build_parser():
     p.add_argument("--port", type=port, default=8765)
     p.add_argument("--allow-host", action="append", type=host, metavar="NAME[:PORT]",
                    help="also answer to this Host name, for a private authenticating proxy; there is no password (see the README)")
+    p.add_argument("--allow-keys", action="store_true", help="let the page save exchange keys into .env (write only: it never shows them back); only on your own machine")
     add("skill", skill, "print instructions for AI agents (SKILL.md)")
     return ap
 

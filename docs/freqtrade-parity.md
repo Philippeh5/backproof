@@ -1,36 +1,54 @@
 # Freqtrade and backproof
 
 backproof follows the working habits of [Freqtrade](https://www.freqtrade.io): a directory of settings, strategies and data, and one
-command line for downloading, backtesting, searching parameters and (planned) trading. It is a separate program under the MIT
-licence with its own code; the table says where it stands. A Freqtrade setting that backproof does not run yet is **refused by name**
-in `backproof.json`, so that it is never silently ignored.
+command line for downloading, backtesting, searching parameters and trading. It is a separate program under the MIT
+licence with its own code, written from Freqtrade's documentation; the tables say where it stands. A Freqtrade setting that backproof does not run is **refused by name**,
+so that it is never silently ignored.
+
+## Commands and settings
 
 | Freqtrade | backproof |
 |---|---|
-| `new-config`, `show-config`, `create-userdir` | `new-config`, `show-config`, `init` |
-| `download-data` (exchange, pairs, patterns, timeframes, `--days`, `--timerange`, `--prepend`, `--erase`, `--new-pairs-days`, `--include-inactive-pairs`, trading mode) | `download-data` with the same options, CSV files only |
+| `new-config`, `show-config`, `create-userdir` | `new-config`, `show-config`, `init`, and `setup` (questions) |
+| `download-data` (exchange, pairs, patterns, timeframes, `--days`, `--timerange`, `--prepend`, `--erase`, `--new-pairs-days`, `--include-inactive-pairs`, trading mode) | the same options, CSV files |
 | `list-exchanges`, `list-markets`, `list-pairs`, `list-timeframes`, `list-data` | the same names |
-| `convert-data` | `convert-data --format-from csv --format-to json\|parquet\|feather` (parquet and feather need `pip install pyarrow`); the engine reads CSV, so this is for moving files in and out. `convert-trade-data`, `trades-to-ohlcv`, `--dl-trades`, hdf5: not planned |
-| `list-strategies`, `new-strategy` | the same names |
-| `backtesting` | `backtest --pairs ...`: one strategy on several pairs with `--max-open-trades`, `--stake-amount`, `--timeframe`, `--timerange`, `--breakdown`, `--export`, and `stoploss`, `minimal_roi`, `trailing_stop*` on the strategy ([docs/backtesting.md](backtesting.md)). `backtest` on one market or `--symbols` keeps the exposure model |
-| `backtesting-analysis`, `backtesting-show` | partly in `backtest` and `stress` (trades, win rate, profit factor, order of trades, regimes) |
-| `hyperopt`, `hyperopt-list`, `hyperopt-show`, `list-hyperoptloss` | the same names: random then local search of the strategy grid, roi, stoploss and trailing spaces, six losses, `--min-trades`, `--random-state`, `--early-stop`, with a part of the period kept out ([docs/hyperopt.md](hyperopt.md)). `-j/--jobs N` runs N candidates at once on Linux (the same seed and N give the same epochs); all the spaces (buy/enter, sell/exit, roi, stoploss, trailing, protection, trades), thirteen losses (six with our own formulas), your own loss class, the best epoch saved and reused (`--disable-param-export`). `optimize`, `walk-forward` and `overfit` stay for the single-market model |
-| `lookahead-analysis`, `recursive-analysis` | `validate` (causality check, and seven more checks) |
-| `plot-dataframe`, `plot-profit`, `webserver` + FreqUI | `web`: charts for every report |
-| `trade` in dry-run mode | `paper`: a strategy run forward on real candles, nothing sent anywhere; trades are the ones `backtest --pairs` gives, and a trade already told is never rewritten |
-| `trade` live, Telegram, REST API | `trade` on Binance spot (test network by default, `--live` for real money), Telegram notices and the commands `/status /balance /profit /count /stopentry /startentry /forceexit /stop /start`; tested against a simulated exchange only ([live-trading.md](live-trading.md)); REST API and futures: not yet |
-| Order types, `unfilledtimeout`, `entry_pricing`, `stoploss_on_exchange` | limit and market orders, timeouts with partial fills, stop-limit on Binance spot, price side and last balance ([live-trading.md](live-trading.md)); no order-book depth, no exchange trailing, no `order_time_in_force` |
-| Strategies and protections | Freqtrade-style strategy files run unchanged ([freqtrade-strategies.md](freqtrade-strategies.md)); protections `StoplossGuard`, `MaxDrawdown`, `CooldownPeriod`, `LowProfitPairs` with `--enable-protections` |
-| FreqAI | `ml`, `ml-cv` (walk-forward and purged cross-validation), and `AdaptiveModel`, a strategy that retrains a model as it goes and works in every mode ([docs/ai.md](ai.md)). Reinforcement learning, feature engineering functions and outlier removal: not yet |
+| `convert-data` | `convert-data` between csv, json, parquet and feather (`pip install pyarrow`); the engine reads CSV. `convert-trade-data`, `trades-to-ohlcv`, `--dl-trades`, hdf5: not planned |
+| `list-strategies`, `new-strategy` | the same names; `build-strategy` makes one without code |
+| `backtesting` | `backtest --pairs ...`: several pairs, `--max-open-trades`, `--stake-amount`, `--fee`, `--timeframe`, `--timerange`, `--breakdown`, `--export`, `--enable-protections`, `--enable-dynamic-pairlist`, exits on the strategy; the report adds expectancy, SQN, streaks, drawdown dates ([backtesting.md](backtesting.md)) |
+| `backtesting-show`, `backtesting-analysis` | `list-reports`, `show-report`; the report holds trades, exit reasons, entry and exit tags, by-pair table |
+| `hyperopt`, `hyperopt-list`, `hyperopt-show`, `list-hyperoptloss` | same names; all spaces, thirteen losses (six with our own formulas), your own loss class, `-j N` on Linux, `--min-trades`, `--random-state`, `--early-stop`, data kept out, the best epoch saved and reused ([hyperopt.md](hyperopt.md)) |
+| `lookahead-analysis` | `validate` (a causality check that re-runs on cut and altered data, plus seven more checks) |
+| `recursive-analysis` | `recursive-analysis`: the same strategy started later, compared with the full run |
+| `plot-dataframe`, `plot-profit`, `webserver` + FreqUI | `web`: reports with charts, settings, a strategy builder, a step-by-step run; it never starts a trade |
+| `trade` dry-run | `paper`: the strategy run forward on real candles, nothing sent anywhere |
+| `trade` live | Binance spot, test network by default, `--live` for real money, limit and market orders, timeouts, stop-limit on the exchange, an equity stop; tested against a simulated exchange only ([live-trading.md](live-trading.md)) |
+| Telegram | notices and `/status /trades /daily /weekly /monthly /performance /profit /count /balance /whitelist /blacklist /stopentry /startentry /forceexit /stop /start`, from your chat only |
+| FreqAI | `ml`, `ml-cv`, and `AdaptiveModel`, a strategy that retrains as it goes in every mode ([ai.md](ai.md)) |
 | `edge`, `strategy-updater`, `convert-db`, `install-ui` | not planned |
+
+## Strategies
+
+A strategy file written for Freqtrade runs unchanged: `IStrategy`, `populate_*`, `enter_long`/`exit_long`, tags, parameters (`IntParameter`...), `@informative`, `self.dp`, `custom_stoploss`, `custom_exit`,
+`confirm_trade_entry/exit`, `custom_stake_amount`, `adjust_trade_position` (not in live `trade` yet), `protections`, pairlists, `startup_candle_count` ([freqtrade-strategies.md](freqtrade-strategies.md)).
+`custom_entry_price` runs in backtests as a limit entry (not in live `trade`). Not run, and refused by name: `custom_exit_price`, `leverage`, `bot_start`, `bot_loop_start`, `check_*_timeout`, `adjust_*_price`, `order_filled`, `exit_profit_only`, `ignore_roi_if_entry_signal`.
+
+## Still missing
+
+- Futures, shorts in live trading, leverage and funding.
+- Other exchanges for live trading (Binance spot only); candles come from about a hundred exchanges.
+- The REST API and a trading page with start and stop.
+- A dry-run that simulates open orders and a wallet (`paper` replays candles).
+- Limit-order fills for exits in the backtest (so `custom_exit_price`), `--timeframe-detail` with several pairs.
+- Reinforcement learning, feature-engineering hooks and outlier removal of FreqAI.
+- Webhooks, the other Telegram commands (`/forcelong`, `/delete`...), a trade database beyond the journal.
 
 ## Known differences in the multi-pair backtest
 
 The rules are in [backtesting.md](backtesting.md). Where backproof deliberately differs from what you may expect:
 
-- a strategy says long, short or flat with the sign of `on_bar` (there are no `populate_*` functions and no dataframes);
 - inside one bar the stop is tested before the target, and the trailing level uses earlier highs only;
-- no leverage, funding, custom stake or exit callbacks, informative pairs or order book data;
+- orders in a backtest are market orders at the open of the next bar, with a slippage setting Freqtrade does not have;
+- callbacks are called at the times written in [freqtrade-strategies.md](freqtrade-strategies.md), which are ours;
 - the look-ahead check of `backtest --pairs` runs on the first pair only; `validate --pairs` checks every pair;
 - results are not meant to be identical to Freqtrade's: compare trade lists before trusting a number.
 

@@ -5,13 +5,14 @@ import re
 import shlex
 import sys
 import types
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from backproof import charts, data, download, engine, hyperopt, ids, pairs_validate as pairs_checks, paper, trades as trades, ml, mlcv, multi, optimize, report, strategy, stress, validate
+from backproof import charts, data, download, engine, hyperopt, ids, pairs_validate as pairs_checks, paper, trades as trades, ml, mlcv, multi, optimize, report, rules, strategy, stress, validate
 from backproof.quant import cointegration, frontier, garch, hedging, options, overfit, pairs, portfolio, regimes, risk, sizing, trees
-from backproof.workspace import DEFAULTS, UsageError, create
+from backproof.workspace import DEFAULTS, OPTIONAL_LIBRARIES, UsageError, create
 
 
 MAX_CELLS = 20_000_000  # simulated prices held in memory at once
@@ -227,7 +228,7 @@ def download_options(a, ws):
     return out, f"{out['quotes']} option quotes written to {out['file']}", 0
 
 
-PAIRS_OPTIONS = ("pairs", "exchange", "timeframe", "timerange", "max_open_trades", "stake_amount", "breakdown", "export", "set")
+PAIRS_OPTIONS = ("pairs", "exchange", "timeframe", "timerange", "max_open_trades", "stake_amount", "fee", "breakdown", "export", "set")
 
 
 def backtest(a, ws):
@@ -297,6 +298,11 @@ def overrides(items):
 
 def load_pairs(a, ws, cls, params):
     """Everything the multi-pair commands share: the pairs, their bars cut at the end of the period, and the first date to trade."""
+    fee = getattr(a, "fee", None)
+    if fee is not None:  # --fee as in Freqtrade: the fee per trade for this run, a fraction (0.001 is 0.1%)
+        if not 0 <= fee <= 0.02:
+            raise UsageError("--fee is a fraction per trade from 0 to 0.02 (0.001 means 0.1%)")
+        ws.config["fee"] = fee
     for name, value in (("--symbol", a.symbol), ("--symbols", getattr(a, "symbols", None)), ("--detail", getattr(a, "detail", None)), ("--start", a.start),
                         ("--end", a.end)):
         if value:
@@ -355,6 +361,7 @@ def pairs_backtest(a, ws, cls, params):
     closed = trades.trade_stats(result.trades)
     per_pair, reasons = trades.by_pair(result.trades, frames, first), trades.by_reason(result.trades)
     tagged = trades.by_tag(result.trades)
+    more = trades.more_stats(result.trades, result.equity)
     splits = {how: trades.breakdown(result.trades, how) for how in a.breakdown or []}
     shorts = sum(t.side < 0 for t in result.trades) + sum(o["side"] < 0 for o in result.open)
     key = key_for(ws, a, f"backtest_{cls.__name__}_{len(pairs)}pairs_{timeframe}")
@@ -376,7 +383,7 @@ def pairs_backtest(a, ws, cls, params):
                         "trailing_only_offset_is_reached": probe.trailing_only_offset_is_reached},
            "metrics": metrics, **closed, "skipped_entries": result.skipped, "open_trades": result.open, "per_pair": per_pair, "by_reason": reasons,
            "breakdown": splits, "causality": judged, "valid": judged["status"] != "fail", "uses_shorts": bool(shorts),
-           "tags": tagged, "trades": [t._asdict() for t in result.trades[:5000]], "trades_truncated": len(result.trades) > 5000, "trades_file": exported,
+           "more": more, "tags": tagged, "trades": [t._asdict() for t in result.trades[:5000]], "trades_truncated": len(result.trades) > 5000, "trades_file": exported,
            "plot": charts.picture(ws, key, graphs)}
     out["trades"] = [{k: (str(v) if isinstance(v, pd.Timestamp) else v) for k, v in t.items()} for t in out["trades"]]
     out["open_trades"] = [{k: (str(v) if isinstance(v, pd.Timestamp) else v) for k, v in t.items()} for t in result.open]
@@ -390,11 +397,13 @@ def pairs_backtest(a, ws, cls, params):
               + (f", {result.skipped['protected']} blocked by a protection" if result.skipped.get("protected") else "")
               + (f", {result.skipped['not_listed']} not in the pairlist of the day" if result.skipped.get("not_listed") else "")
               + (f", {result.skipped['refused']} refused by the strategy" if result.skipped.get("refused") else "")
+              + (f", {result.skipped['unfilled']} limit entries the price never reached" if result.skipped.get("unfilled") else "")
             + (f"\n\n{len(result.open)} trade(s) still open at the end are valued in the account but are not closed trades: "
                + ", ".join(f"{o['pair']} ({o['unrealised']:+,.2f})" for o in result.open) if result.open else "")
             + "\n\n" + report.table(["Pair", "Closed", "Won", "Profit", "Market"],
                                       [(r["pair"], r["closed_trades"], report.ratio(r["win_rate"], ".0%"), f"{r['profit']:+,.2f}", report.percent(r["market"]) if r["market"] is not None else "—") for r in per_pair])
             + ("\n\n" + report.table(["Left by", "Trades", "Won", "Profit"], [(r["reason"], r["trades"], f"{r['win_rate']:.0%}", f"{r['profit']:+,.2f}") for r in reasons]) if reasons else "")
+            + ("\n\n" + report.table(["More figures", ""], _more_rows(more)) if more else "")
             + ("\n\n" + report.table(["Entry tag", "Exit tag", "Trades", "Won", "Profit"], [(r["enter_tag"], r["exit_tag"], r["trades"], f"{r['win_rate']:.0%}", f"{r['profit']:+,.2f}") for r in tagged]) if tagged else "")
             + "".join(f"\n\nBy {how}:\n\n" + report.table(["Period", "Trades", "Profit"], [(r["period"], r["trades"], f"{r['profit']:+,.2f}") for r in rows])
                       for how, rows in splits.items())
@@ -474,11 +483,13 @@ def run_hyperopt(a, ws):
            "holdout_from": str(split.date()) if split is not None else None, "settings": {"max_open_trades": rules.max_open, "stake_amount": rules.stake,
                                                                                          "cash": rules.cash, "fee": rules.fee, "slippage": rules.slippage},
            "set_by_hand": by_hand, "timerange_of_the_search": timerange_text(first, split, a.timerange), "best": None if not enough else enough[0]._asdict(), "unseen": unseen, "luck": luck,
-           "all": [e._asdict() for e in done]}
+           "all": [e._asdict() for e in done], "charts": hyperopt_charts(done)}
     path.write_text(json.dumps(out, indent=2, default=lambda v: v.item() if hasattr(v, "item") else str(v)) + "\n", "utf-8")
     out["report"] = str(path)
     exported = None
-    if enough and not a.disable_param_export:
+    best_unseen = next((u for u in unseen if enough and u["epoch"] == enough[0].number), None)
+    losing = best_unseen is not None and best_unseen["profit"] <= 0
+    if enough and not a.disable_param_export and not losing:
         target = strategy.stored_file(ws, cls.__name__)
         if not target.exists() or json.loads(target.read_text("utf-8") or "{}").get(strategy.STORED) == "backproof hyperopt":
             target.write_text(json.dumps({strategy.STORED: "backproof hyperopt", "strategy": cls.__name__, "params": enough[0].params, "exits": enough[0].exits,
@@ -498,9 +509,34 @@ def run_hyperopt(a, ws):
             + (f"\n\nThe best of {luck['candidates']} candidates beats what luck alone would give with a probability of {luck['probability']:.0%} "
                f"(deflated Sharpe ratio; luck gives {luck['luck_sharpe']:.2f}). A high figure on the data that chose it proves little: look at the unseen column." if luck else "")
             + (f"\n\nBest, on the period it was searched on: `{best_command(out, enough[0]._asdict())}`" if enough else "")
+            + ("\n\nThe best epoch was **not saved**: it lost money on the data it had not seen." if (enough and losing and not a.disable_param_export) else "")
             + (f"\n\nThe parameters of the best epoch were saved in {exported}: the next runs of {cls.__name__} use them (delete the file to go back; `--disable-param-export` to not write it)." if exported else "")
             + f"\n\nAll epochs are in {path}: `backproof hyperopt-list`, `backproof hyperopt-show`.")
+    path.with_suffix(".md").write_text(text + "\n", "utf-8")  # so that the web page can show the search like any other report
     return out, text, 0
+
+
+def hyperopt_charts(done):
+    """How the search went, and whether the good settings form a plateau (many neighbours also good) or a lonely spike (luck)."""
+    ok = [e for e in done if e.loss < hyperopt.LARGE / 2]
+    if len(ok) < 3:
+        return []
+    best, graphs = float("inf"), []
+    so_far = []
+    for e in sorted(ok, key=lambda e: e.number):
+        best = min(best, e.loss)
+        so_far.append((e.number, best))
+    graphs.append(charts.scatter("The search: loss of each epoch and the best so far (lower is better)", "epoch", "loss",
+                                  {"each epoch": [(e.number, e.loss) for e in ok], "best so far": so_far}))
+    columns = {}
+    for e in ok:
+        for key, value in {**e.params, **{k: v for k, v in e.exits.items() if k in ("stoploss", "max_open_trades")}}.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                columns.setdefault(key, []).append((value, e.loss))
+    for key, points in list(columns.items())[:4]:
+        if len({p[0] for p in points}) >= 3:
+            graphs.append(charts.scatter(f"Loss by {key}: a plateau is more trustworthy than a spike", key, "loss", {"epochs": sorted(points)}))
+    return graphs
 
 
 def timerange_text(first, split, given):
@@ -909,7 +945,7 @@ def run_ml(a, ws):
 def run_web(a, ws):
     from backproof import web
     try:
-        httpd = web.server(ws, a.port, tuple(a.allow_host or ()))
+        httpd = web.server(ws, a.port, tuple(a.allow_host or ()), bool(a.allow_keys))
     except OSError as e:
         raise UsageError(f"cannot listen on port {a.port}: {e.strerror}") from None
     url = f"http://127.0.0.1:{httpd.server_address[1]}"
@@ -1070,7 +1106,8 @@ def run_paper(a, ws):
     params = parameters(cls, a.param)
     cls = hyperopt.with_exits(cls, {**strategy.stored_exits(ws, cls), **overrides(a.set)})
     since = download.window(timerange=f"{a.since}-")[0] if a.since else pd.Timestamp(download.now().floor("D"))
-    name = a.name or f"{cls.__name__}_{'_'.join(a.pairs or ['whitelist'])}"[:80].replace("/", "")
+    options = hashlib.sha256(json.dumps([a.timeframe, a.stake_amount, a.max_open_trades, a.since, a.param, a.set], default=str).encode()).hexdigest()[:6]
+    name = a.name or f"{cls.__name__}_{'_'.join(a.pairs or ['whitelist'])}"[:70].replace("/", "") + (f"_{options}" if any((a.timeframe, a.stake_amount, a.max_open_trades, a.since, a.param, a.set)) else "")
     path = ws.result_path(f"paper_{name}", "json")
     stop = ws.root / "STOP"
     runs = 1 if a.once else a.max_runs
@@ -1132,6 +1169,8 @@ def run_trade(a, ws):
     params = parameters(cls, a.param)
     cls = hyperopt.with_exits(cls, {**strategy.stored_exits(ws, cls), **overrides(a.set)})
     probe = instance(cls, params)
+    if hasattr(probe, "custom_entry_price"):
+        raise UsageError("custom_entry_price is not run by `trade` yet (backtest, validate, hyperopt and paper run it): the live price comes from entry_pricing")
     if getattr(probe, "position_adjustment_enable", False):
         raise UsageError("position_adjustment_enable is not run by `trade` yet (backtest, hyperopt, validate and paper run it): the live bot does not add to or cut a position")
     timeframe = a.timeframe or probe.timeframe or ws.config["timeframe"]
@@ -1157,7 +1196,7 @@ def run_trade(a, ws):
         while True:
             count += 1
             try:
-                last = trade.cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, state, stop, a.max_slippage, a.max_age, control=control)
+                last = trade.cycle(ws, cls, params, venue, journal, pairs, timeframe, rules, limits, state, stop, a.max_slippage, a.max_age, control=control, equity_stop=a.equity_stop)
             except (live.Timeout, live.Rejected, OSError) as e:  # the network or the exchange hiccuped: ask again next cycle
                 notices.send(f"[{mode}] cycle failed, trying again: {type(e).__name__}: {str(e)[:200]}")
                 print(f"cycle failed ({type(e).__name__}): trying again next cycle", flush=True)
@@ -1170,6 +1209,8 @@ def run_trade(a, ws):
                 notices.send(f"[{mode}] the bot stopped: {type(e).__name__}: {str(e)[:300]}")
                 raise
             notices.cycle(mode, last)
+            if last.get("equity_stop"):
+                notices.send(f"[{mode}] EQUITY STOP: profit {last['equity_stop']['now']:+,.2f} from a best of {last['equity_stop']['peak']:+,.2f}. Orders are stopped (STOP file).")
             print(f"[{last.get('bar', 'halted')}] held {last.get('held', {})}, lost today {last.get('lost_today', 0):.2f}"
                   + (f", DIFFERENCES {last['differences']}" if last.get("differences") else ""), flush=True)
             if runs and count >= runs:  # a STOP file only pauses the orders: /start or deleting the file goes on
@@ -1436,3 +1477,221 @@ def show_trades(a, ws):
         raise UsageError(f"no journal at {path}: the bot has not run in this mode here")
     closed, open_ = live.Book(live.Journal(path)).trades()
     return {"closed": closed, "open": open_}, tradelog.table(closed, open_), 0
+
+
+def _directory(a):
+    import os
+    return Path(getattr(a, "dir", None) or os.environ.get("BACKPROOF_DIR") or ".").resolve()
+
+
+def run_setup(a):
+    """`backproof setup`: the first-run questions (settings, keys, data, a first strategy)."""
+    from backproof import wizard
+    if not _is_tty():
+        raise UsageError("setup asks questions: run it in a terminal (or use the web page: `backproof web`, or `backproof new-config` with options)")
+    root = _directory(a)
+    if not (root / "backproof.json").is_file():
+        create(root)
+
+    def fetch(exchange, pairs, frame):
+        from backproof.workspace import Workspace
+        download.run(Workspace(root), exchange, pairs, [frame], first=(download.now() - pd.Timedelta(days=365)).floor("D"), last=None, say=print)
+    try:
+        done = wizard.setup(root, download=fetch)
+    except EOFError:
+        raise UsageError("the questions were interrupted (the input ended): nothing was written") from None
+    except OSError:
+        raise UsageError("no terminal to answer the questions: run `backproof setup` in a terminal window") from None
+    text = "Done:\n" + "\n".join(f"- {d}" for d in done) + "\n\nNext: `backproof form backtest` (questions), `backproof web` (the page), `backproof list-strategies`."
+    return {"done": done}, text, 0
+
+
+def run_build_strategy(a):
+    """`backproof build-strategy [NAME]`: a strategy without code, from questions or an example."""
+    from backproof import wizard
+    from backproof.workspace import Workspace
+    if not _is_tty() and not a.preset:
+        raise UsageError("build-strategy asks questions: run it in a terminal, or pass --preset (" + ", ".join(rules.PRESETS) + ") and a name")
+    root = _directory(a)
+    Workspace(root)
+    if a.preset and not a.name:
+        raise UsageError("give a name for the strategy: build-strategy NAME --preset " + a.preset)
+    if a.preset and a.preset not in rules.PRESETS:
+        raise UsageError(f"unknown example {a.preset!r}: {', '.join(rules.PRESETS)}")
+    if a.preset:
+        path = rules.save(Workspace(root), {**rules.PRESETS[a.preset], "name": a.name}, overwrite=bool(a.force))
+    else:
+        try:
+            path = wizard.build_strategy(root, a.name)
+        except (EOFError, OSError):
+            raise UsageError("no terminal to answer the questions: run it in a terminal window, or pass --preset") from None
+    cls = rules.load_file(path)
+    return {"file": str(path), "name": cls.__name__}, f"Saved {path.name}: {rules.describe(cls.rules)}\nTry it: backproof form backtest -s {cls.__name__} --pairs BTC/USDT", 0
+
+
+def _more_rows(m):
+    pct = lambda v: "—" if v is None else f"{v:+.2%}"
+    days = lambda v: "—" if v is None else f"{v:.1f} days"
+    rows = []
+    if "expectancy" in m:
+        rows += [("Expectancy per trade", f"{m['expectancy']:+,.2f} ({pct(m['expectancy_ratio'])} of its stake)"), ("SQN", "—" if m["sqn"] is None else f"{m['sqn']:.2f}"),
+                 ("Average win / loss", f"{pct(m['average_win'])} / {pct(m['average_loss'])}"), ("Most wins / losses in a row", f"{m['max_consecutive_wins']} / {m['max_consecutive_losses']}"),
+                 ("Average time in a trade (won / lost)", f"{days((m['minutes_winners'] or 0) / 1440) if m['minutes_winners'] is not None else '—'} / {days((m['minutes_losers'] or 0) / 1440) if m['minutes_losers'] is not None else '—'}")]
+        if m["short_trades"]:
+            rows.append(("Long / short", f"{m['long_trades']} trades {m['long_profit']:+,.2f} / {m['short_trades']} trades {m['short_profit']:+,.2f}"))
+    if "drawdown_from" in m:
+        rows += [("Worst fall", f"from {m['drawdown_from'][:10]} to {m['drawdown_low'][:10]} ({days(m['drawdown_days'])})"), ("Longest time under water (from the last bar at a peak)", days(m["longest_under_water_days"]))]
+    if "best_day" in m:
+        rows.append(("Best / worst day", f"{pct(m['best_day'])} / {pct(m['worst_day'])}"))
+    return rows
+
+
+def list_reports(a, ws):
+    """The reports in results/, newest first (the page shows the same list)."""
+    rows = []
+    for path in sorted(ws.results.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)[: a.limit] if ws.results.is_dir() else []:
+        rows.append({"name": path.stem, "when": pd.Timestamp(path.stat().st_mtime, unit="s").strftime("%Y-%m-%d %H:%M"), "has_data": path.with_suffix(".json").is_file()})
+    return rows, report.table(["Report", "Written", "Data"], [(r["name"], r["when"], "yes" if r["has_data"] else "—") for r in rows]) if rows else "no report yet: run a backtest", 0
+
+
+def show_report(a, ws):
+    """Print a saved report again (Freqtrade's backtesting-show): the latest one without a name."""
+    files = sorted(ws.results.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True) if ws.results.is_dir() else []
+    path = next((p for p in files if p.stem == a.name), None) if a.name else (files[0] if files else None)
+    if path is None:
+        raise UsageError("no such report: `backproof list-reports`" if a.name else "no report yet")
+    return {"name": path.stem, "file": str(path)}, path.read_text("utf-8"), 0
+
+
+def run_recursive(a, ws):
+    """Does the strategy answer the same whatever the amount of history it starts with? (Freqtrade's recursive-analysis.) Indicators that carry their past
+    (EMA, RSI...) give slightly different values from a different start, and a strategy that sits on that can trade differently live than in a backtest."""
+    cls = strategy.get(ws, a.strategy)
+    params = parameters(cls, a.param)
+    cls = hyperopt.with_exits(cls, {**strategy.stored_exits(ws, cls), **overrides(getattr(a, "set", None))})
+    exchange, pairs, timeframe, frames, first, last, probe, rules = load_pairs(a, ws, cls, params)
+    rows, worst = [], 0
+    for pair, frame in frames.items():
+        full = trades.decisions(trades._named(instance(cls, params), pair), frame)
+        for cut in [c for c in (50, 150, 300, 600) if c < len(frame) // 2]:
+            part = trades.decisions(trades._named(instance(cls, params), pair), frame.iloc[cut:])
+            diff = part != full[cut:]
+            differing = np.flatnonzero(diff)
+            late = float(diff[len(diff) // 2:].mean())
+            worst = max(worst, late)
+            rows.append({"pair": pair, "history_cut": cut, "bars_differing": int(diff.sum()), "share_differing": float(diff.mean()), "share_differing_in_the_later_half": late,
+                         "bars_until_same": int(differing[-1] + 1) if len(differing) else 0})
+    stable = worst <= 0.001
+    need = max((r["bars_until_same"] for r in rows), default=0)  # bars a run needs after its start before it agrees with the full run
+    text = (f"**Recursive analysis of {cls.__name__}**, {', '.join(pairs)}, {timeframe} bars: the same strategy started later (the first N bars removed) is compared with the full run.\n\n"
+            + report.table(["Pair", "First bars removed", "Bars that differ", "Share", "In the later half", "Same from bar"],
+                           [(r["pair"], r["history_cut"], r["bars_differing"], f"{r['share_differing']:.2%}", f"{r['share_differing_in_the_later_half']:.2%}", r["bars_until_same"]) for r in rows])
+            + ("\n\n**Stable**: the decisions do not depend on how much history was loaded." if stable else
+               f"\n\n**Recursive**: the decisions still differ in the later half of the data. A run needs about {need} bars after its start before it agrees with the full one: set `startup_candle_count` to at least that, "
+               "and do not trust the first bars of a run."))
+    return {"stable": stable, "rows": rows, "warm_up_bars": need}, text, 0 if stable else 1
+
+
+def run_doctor(a):
+    """`backproof doctor`: what is installed, what is set, what is missing, with the fix next to each problem."""
+    import importlib.metadata as md
+    import os
+    from backproof import __version__, env
+    from backproof.workspace import Workspace
+    rows = []
+
+    def add(name, status, note):
+        rows.append({"check": name, "status": status, "note": note})
+    add("backproof", "ok", __version__)
+    add("python", "ok" if sys.version_info >= (3, 10) else "fail", ".".join(map(str, sys.version_info[:3])))
+    for lib, why in (("numpy", ""), ("pandas", ""), ("scipy", ""), ("matplotlib", "")):
+        try:
+            add(lib, "ok", md.version(lib))
+        except md.PackageNotFoundError:
+            add(lib, "fail", "missing: pip install backproof")
+    for lib, why in OPTIONAL_LIBRARIES:
+        try:
+            add(lib, "ok", md.version(lib))
+        except md.PackageNotFoundError:
+            add(lib, "optional", f"not installed ({why})")
+    root = _directory(a)
+    if not (root / "backproof.json").is_file():
+        add("directory", "fail", f"no backproof.json in {root}: run `backproof init` here, or pass --dir")
+        return _doctor_out(rows)
+    try:
+        ws = Workspace(root)
+    except UsageError as e:
+        add("backproof.json", "fail", str(e))
+        return _doctor_out(rows)
+    add("backproof.json", "ok", f"{ws.config['exchange']['name']}, {ws.config['timeframe']} bars, {len(ws.config['exchange']['pair_whitelist'])} pair(s) in the whitelist")
+    found, errors = strategy.load_all(ws)
+    add("strategies", "ok" if not errors else "warn", f"{len(found)} loaded" + ("" if not errors else "; did not load: " + ", ".join(f"{f} ({why[:60]})" for f, why in errors.items())))
+    files = data.listing(ws)
+    add("candle files", "ok" if files else "warn", f"{len(files)} file(s)" if files else "none: `backproof download-data` (or the Start page)")
+    stems = {d["symbol"] for d in files}
+    missing = [p for p in ws.config["exchange"]["pair_whitelist"] if "/" in p and not any(c in p for c in ".*[]()+?|\\")
+               and ids.stem(ws.config["exchange"]["name"], p, ws.config["timeframe"]) not in stems]
+    if ws.config["exchange"]["pair_whitelist"]:
+        add("candles for your pairs", "ok" if not missing else "warn", "all there" if not missing else f"missing {ws.config['timeframe']} candles for {', '.join(missing)}: `backproof download-data`")
+    envfile = root / ".env"
+    if envfile.is_file():
+        loose = os.name == "posix" and envfile.stat().st_mode & 0o077
+        add(".env", "warn" if loose else "ok", "other users can read it: chmod 600 .env" if loose else "readable by you only")
+    have = [k for k, v in env.which_are_set(root).items() if v]
+    add("keys", "ok", ("set: " + ", ".join(have)) if have else "none set (only needed to trade; `backproof setup`)")
+    try:
+        (ws.results).mkdir(exist_ok=True)
+        probe = ws.results / ".write-test"
+        probe.write_text("x")
+        probe.unlink()
+        add("results folder", "ok", "writable")
+    except OSError as e:
+        add("results folder", "fail", str(e))
+    stop = root / "STOP"
+    if stop.exists():
+        add("STOP file", "warn", "present: a live bot sends no order until you delete it")
+    return _doctor_out(rows)
+
+
+def _doctor_out(rows):
+    mark = {"ok": "ok", "optional": "-", "warn": "WARN", "fail": "FAIL"}
+    bad = [r for r in rows if r["status"] == "fail"]
+    return {"checks": rows, "problems": len(bad)}, report.table(["Check", "Status", "Note"], [(r["check"], mark[r["status"]], r["note"]) for r in rows]), 1 if bad else 0
+
+
+def run_signal_test(a, ws):
+    """Do the entry signals carry information? Looks only at the signals, not at the trades: the average return in the `horizon` bars after each entry, minus the average of all bars
+    (so a rising market does not count), and how often random bars would do as well (a permutation test). It works on the decisions of the strategy: no stops, fees or slots."""
+    cls = strategy.get(ws, a.strategy)
+    params = parameters(cls, a.param)
+    exchange, pairs, timeframe, frames, first, last, probe, rules_ = load_pairs(a, ws, cls, params)
+    horizon = a.horizon
+    rng = np.random.default_rng(ws.config["seed"])
+    rows, entry_returns, all_returns = [], [], []
+    for pair, frame in frames.items():
+        wanted = trades.decisions(trades._named(instance(cls, params), pair), frame)
+        close = frame["close"].to_numpy()
+        forward = np.full(len(close), np.nan)
+        forward[: len(close) - horizon - 1] = close[horizon + 1:] / close[1: len(close) - horizon] - 1  # bought at the next open (the close of the bar after is the proxy), held `horizon` bars
+        side = np.sign(wanted)
+        enters = np.flatnonzero((side != 0) & (np.r_[0.0, side[:-1]] != side))
+        got = forward[enters] * side[enters]
+        got = got[np.isfinite(got)]
+        valid = forward[np.isfinite(forward)]
+        if len(got):
+            entry_returns.append(got)
+        all_returns.append(valid)
+        rows.append({"pair": pair, "signals": int(len(got)), "mean_after_signal": float(got.mean()) if len(got) else None, "mean_of_all_bars": float(valid.mean()) if len(valid) else None})
+    got, pool = (np.concatenate(entry_returns) if entry_returns else np.array([])), np.concatenate(all_returns)
+    if len(got) < 5:
+        raise UsageError(f"only {len(got)} entry signals: too few to test (use more pairs or a longer period)")
+    excess = float(got.mean() - pool.mean())
+    draws = rng.choice(pool, size=(a.runs, len(got)), replace=True).mean(axis=1) - pool.mean()
+    p_value = float((np.sum(draws >= excess) + 1) / (a.runs + 1))
+    verdict = "the signals show some information" if p_value < 0.05 and excess > 0 else "no information shown: random bars do as well"
+    text = (f"**Signal test of {cls.__name__}**, {', '.join(pairs)}, {timeframe} bars, horizon {horizon} bars\n\n"
+            + report.table(["Pair", "Signals", f"Mean over {horizon} bars after a signal", "Mean of all bars"],
+                           [(r["pair"], r["signals"], "—" if r["mean_after_signal"] is None else f"{r['mean_after_signal']:+.3%}", "—" if r["mean_of_all_bars"] is None else f"{r['mean_of_all_bars']:+.3%}") for r in rows])
+            + f"\n\n{len(got)} signals; their average is {excess:+.3%} above the average bar; random bars do that well in {p_value:.1%} of {a.runs} draws. **{verdict.capitalize()}.**"
+            + "\n\nThis looks at the signals only: it says nothing about costs, stops or how many trades fit. Entries of different pairs can be close in time, which makes the p-value a little optimistic.")
+    return {"signals": int(len(got)), "excess_return": excess, "p_value": p_value, "horizon": horizon, "verdict": verdict, "rows": rows}, text, 0

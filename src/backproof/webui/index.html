@@ -10,23 +10,63 @@
 <body>
 <header>
   <img src="/favicon.svg" alt="" width="28" height="28">
-  <div><h1>backproof</h1><p class="soft">Backtest a strategy, then try to prove the result wrong. Research only: no order is ever placed.</p></div>
+  <div><h1>backproof</h1><p class="soft">Test a trading idea, then try to prove the result wrong.</p></div>
+  <nav id="nav" aria-label="Sections"></nav>
   <span id="dir" class="chip" hidden></span>
 </header>
-<div class="layout">
-  <aside>
-    <section class="card"><h2>Run</h2><form id="form"><p class="soft">Loading your strategies…</p></form><p id="error" class="bad" role="alert"></p></section>
+<p id="error" class="bad notice" role="alert"></p>
+
+<section id="v-start" class="view page" hidden>
+  <div class="intro"><h2>Welcome</h2><p>Three steps: your settings, a strategy, a backtest. Nothing on this page can lose money, and it never starts a trade.</p></div>
+  <div class="steps">
+    <section class="card step"><h2><span class="num">1</span> Your settings</h2><form id="settings-form"></form><p id="settings-msg" class="soft" role="status"></p></section>
+    <section class="card step"><h2><span class="num">2</span> Candles (price data)</h2>
+      <p class="soft">A backtest needs stored candles. Public candles need no key: up to 20 pairs, 3 bar lengths and 10 years per request.</p>
+      <form id="download"></form><p id="download-error" class="bad" role="alert"></p><div id="coverage" class="stack"></div></section>
+    <section class="card step"><h2><span class="num">3</span> Exchange keys <span class="soft">(only to trade; optional)</span></h2><div id="keys"></div></section>
+    <section class="card step"><h2><span class="num">4</span> Next</h2>
+      <p>Build a strategy with no code, or run one of the examples straight away.</p>
+      <div class="actions"><button type="button" class="main" data-go="build">Build a strategy</button><button type="button" data-go="run">Run a backtest</button><button type="button" data-go="help">Read the guide</button></div></section>
+  </div>
+</section>
+
+<section id="v-build" class="view page" hidden>
+  <div class="intro"><h2>Build a strategy</h2><p>Say what to look at and when to buy or leave. The result is a small data file: no code runs. <a href="#/help/strategies">How it works</a></p></div>
+  <div class="split">
+    <aside><section class="card"><h3>Your strategies</h3><div id="mine" class="stack"></div><button type="button" id="new-rules" class="main">New strategy</button></section></aside>
+    <div id="editor" class="stack"></div>
+  </div>
+</section>
+
+<section id="v-run" class="view page" hidden>
+  <div class="intro"><h2>Run</h2><p>Answer the steps; the last one shows the exact command, so you can type it yourself next time.</p></div>
+  <div id="run-steps" class="card"></div>
+  <section id="runs" hidden><h2>Running</h2><div id="jobs" class="stack"></div></section>
+</section>
+
+<section id="v-results" class="view" hidden>
+  <div class="layout">
+    <aside><section><h2>Reports</h2><div id="reports" class="stack"><p class="soft">Loading…</p></div></section></aside>
+    <main id="report"><div class="card empty"><p class="soft">Loading…</p></div></main>
+  </div>
+</section>
+
+<section id="v-advanced" class="view page" hidden>
+  <div class="intro"><h2>All the checks</h2><p>The single-market commands and the strategy form of the command line. Most people need only <a href="#/run">Run</a>.</p></div>
+  <div class="split">
+    <section class="card"><h2>Check a strategy</h2><form id="form"><p class="soft">Loading your strategies…</p></form></section>
     <section class="card"><h2>Strategy form</h2><form id="sform"></form><p id="sform-error" class="bad" role="alert"></p><pre id="sform-command" class="soft" hidden></pre>
       <p class="soft">Empty fields follow the strategy, then backproof.json. Trade is never started here: it gives you the command to paste in your terminal.</p></section>
-    <section class="card"><h2>Download data</h2><form id="download"></form><p id="download-error" class="bad" role="alert"></p>
-      <p class="soft">Public candles only, no key: up to 20 pairs, 3 bar lengths and 10 years per request.</p></section>
-    <section id="runs" hidden><h2>Runs</h2><div id="jobs" class="stack"></div></section>
-    <section><h2>Reports</h2><div id="reports" class="stack"><p class="soft">Loading…</p></div></section>
-  </aside>
-  <main id="report"><div class="card empty"><p class="soft">Loading…</p></div></main>
-</div>
+  </div>
+</section>
+
+<section id="v-help" class="view page" hidden>
+  <div class="split"><aside><section class="card"><h3>Guide</h3><div id="help-list" class="stack"></div></section></aside><article id="help-text" class="card prose"></article></div>
+</section>
+
 <div id="tip" role="status" hidden></div>
 <script src="/charts.js"></script>
 <script src="/app.js"></script>
+<script src="/wizard.js"></script>
 </body>
 </html>

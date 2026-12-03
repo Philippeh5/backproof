@@ -137,3 +137,9 @@ def test_convert_data_leaves_the_options_file_alone(tmp_path):
     create(tmp_path)
     code, out = cli(tmp_path, "convert-data", "--format-to", "json", "--json")  # no --pairs: every price file, but not demo_options.csv
     assert code == 0 and "demo_options" not in __import__("json").loads(out)["converted"]
+
+
+def test_paper_runs_with_other_options_keep_their_own_story(paper_home):
+    one = json.loads(run(paper_home, "paper", "-s", "SmaCross", "--pairs", "BTC/USDT", "--stake-amount", "100", "--since", "20250101", "--no-download", "--once", "--json")[1])
+    two = json.loads(run(paper_home, "paper", "-s", "SmaCross", "--pairs", "BTC/USDT", "--stake-amount", "200", "--since", "20250101", "--no-download", "--once", "--json")[1])
+    assert one["report"] != two["report"]

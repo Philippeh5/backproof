@@ -148,6 +148,10 @@ ENV_EXAMPLE = """# Copy this file to .env and fill in what you use. The .env fil
 """
 
 
+OPTIONAL_LIBRARIES = (("ccxt", "exchanges other than Binance, and live trading: pip install 'backproof[exchanges]'"), ("scikit-learn", "machine learning: pip install 'backproof[ml]'"),
+                      ("pyarrow", "parquet and feather files: pip install 'backproof[formats]'"), ("statsmodels", "cointegration and some tests"), ("arch", "GARCH volatility"))
+
+
 def packaged(folder):
     return resources.files("backproof") / folder
 

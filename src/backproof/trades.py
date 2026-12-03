@@ -5,7 +5,7 @@ from collections import namedtuple
 import numpy as np
 import pandas as pd
 
-from backproof import engine, protections
+from backproof import protections
 from backproof import freqtrade_compat as compat
 from backproof.engine import Bar
 from backproof.workspace import UsageError
@@ -103,7 +103,7 @@ def run(frames, make, rules, start=None, pairlist=None):
     locked, locked_all = {}, None  # protections: pair -> until, and all pairs -> until
     cash, held, wanted, trades = rules.cash, {}, {p: 0 for p in pairs}, []
     fresh = {p: True for p in pairs}  # a strategy written like Freqtrade's enters on the bar of its entry signal only, not again while the signal state lasts
-    last, skipped, equity, active_from = {}, {"no_slot": 0, "no_cash": 0, "protected": 0, "refused": 0, "not_listed": 0}, {}, None
+    last, skipped, equity, active_from = {}, {"no_slot": 0, "no_cash": 0, "protected": 0, "refused": 0, "not_listed": 0, "unfilled": 0}, {}, None
     start = None if start is None else pd.Timestamp(start)
 
     def close(p, level, why, date, exit_tag=None):
@@ -111,7 +111,7 @@ def run(frames, make, rules, start=None, pairlist=None):
         confirm = getattr(strategies[p], "confirm_trade_exit", None)
         if confirm is not None and why not in ("stop_loss", "trailing_stop_loss"):  # a stop cannot be refused; any other exit can, and is asked again at the next bar
             t0 = held[p]
-            if not confirm(p, compat.TradeView(p, t0, date), "market", t0["units"], level, "GTC", why, date):
+            if not confirm(pair=p, trade=compat.TradeView(p, t0, date), order_type="market", amount=t0["units"], rate=level, time_in_force="GTC", exit_reason=why, current_time=date):
                 skipped["refused"] += 1
                 return
         t = held.pop(p)
@@ -184,18 +184,29 @@ def run(frames, make, rules, start=None, pairlist=None):
                     skipped["no_slot"] += 1
                     continue
                 side, opening = wanted[p], values[p][at[p][i]][0]
-                fill = opening * (1 + side * rules.slippage)
+                price_of = getattr(strategies[p], "custom_entry_price", None)
+                limit_fill = False
+                if price_of is not None:  # a limit entry at the price the strategy names: filled only if the bar reaches it (no slippage on a limit order)
+                    wish = price_of(pair=p, trade=None, current_time=date, proposed_rate=opening, entry_tag=tags[p][0], side="long" if side > 0 else "short")
+                    if wish is not None and np.isfinite(wish) and wish > 0:
+                        bar_ = values[p][at[p][i]]
+                        reached = (wish >= opening or bar_[2] <= wish) if side > 0 else (wish <= opening or bar_[1] >= wish)
+                        if not reached:
+                            skipped["unfilled"] += 1
+                            continue
+                        opening, limit_fill = (opening if (wish >= opening if side > 0 else wish <= opening) else float(wish)), True
+                fill = opening if limit_fill else opening * (1 + side * rules.slippage)
                 stake = cash / (rules.max_open - len(held)) / (1 + rules.fee) if rules.stake == "unlimited" else rules.stake
                 sized = getattr(strategies[p], "custom_stake_amount", None)
                 if sized is not None:  # the strategy proposes another stake; 0 means no trade, None keeps the proposal, and it never exceeds the cash
-                    got = sized(p, date, opening, stake, 0.0, cash / (1 + rules.fee), 1.0, tags[p][0], "long" if side > 0 else "short")
+                    got = sized(pair=p, current_time=date, current_rate=opening, proposed_stake=stake, min_stake=0.0, max_stake=cash / (1 + rules.fee), leverage=1.0, entry_tag=tags[p][0], side="long" if side > 0 else "short")
                     if got is not None:
                         stake = min(float(got), cash / (1 + rules.fee))
                 if stake <= 0 or cash < stake * (1 + rules.fee) * (1 - 1e-12):
                     skipped["no_cash"] += 1
                     continue
                 ask = getattr(strategies[p], "confirm_trade_entry", None)
-                if ask is not None and not ask(p, "market", stake / fill, fill, "GTC", date, tags[p][0], "long" if side > 0 else "short"):
+                if ask is not None and not ask(pair=p, order_type="market", amount=stake / fill, rate=fill, time_in_force="GTC", current_time=date, entry_tag=tags[p][0], side="long" if side > 0 else "short"):
                     skipped["refused"] += 1
                     continue
                 fee = stake * rules.fee
@@ -204,7 +215,7 @@ def run(frames, make, rules, start=None, pairlist=None):
             for p in [q for q in present if q in held]:  # 2. inside the bar
                 t, bar = held[p], values[p][at[p][i]]
                 if getattr(strategies[p], "use_custom_stoploss", False):  # called at the open of the bar; the new level applies inside this bar and only tightens
-                    wish = strategies[p].custom_stoploss(p, compat.TradeView(p, t, date), date, bar[0], t["side"] * (bar[0] / t["entry"] - 1), False)
+                    wish = strategies[p].custom_stoploss(pair=p, trade=compat.TradeView(p, t, date), current_time=date, current_rate=bar[0], current_profit=t["side"] * (bar[0] / t["entry"] - 1), after_fill=False)
                     if wish is not None and np.isfinite(wish):
                         level = bar[0] * (1 + t["side"] * float(wish))
                         t["cstop"] = level if t["cstop"] is None else (max(t["cstop"], level) if t["side"] > 0 else min(t["cstop"], level))
@@ -216,15 +227,16 @@ def run(frames, make, rules, start=None, pairlist=None):
                     t["hi"], t["lo"] = max(t["hi"], bar[1]), min(t["lo"], bar[2])
                     if getattr(strategies[p], "position_adjustment_enable", False) and not t.get("force"):  # looked at the close; done at the next open
                         cap = getattr(strategies[p], "max_entry_position_adjustment", -1)
-                        wish = strategies[p].adjust_trade_position(compat.TradeView(p, t, date), date, bar[3], t["side"] * (bar[3] / t["entry"] - 1), 0.0, cash, bar[3], bar[3],
-                                                                   t["side"] * (bar[3] / t["entry"] - 1), t["side"] * (bar[3] / t["entry"] - 1))
+                        wish = strategies[p].adjust_trade_position(trade=compat.TradeView(p, t, date), current_time=date, current_rate=bar[3], current_profit=t["side"] * (bar[3] / t["entry"] - 1), min_stake=0.0, max_stake=cash,
+                                                                   current_entry_rate=bar[3], current_exit_rate=bar[3], current_entry_profit=t["side"] * (bar[3] / t["entry"] - 1),
+                                                                   current_exit_profit=t["side"] * (bar[3] / t["entry"] - 1))
                         tag = None
                         if isinstance(wish, tuple):
                             wish, tag = wish
                         if wish and np.isfinite(wish) and not (wish > 0 and 0 <= cap <= t.get("adds", 0)):
                             t["adjust"] = (float(wish), tag)
                     if hasattr(strategies[p], "custom_exit"):  # looked at the close of the bar; the exit is at the next open, like a signal
-                        why = strategies[p].custom_exit(p, compat.TradeView(p, t, date), date, bar[3], t["side"] * (bar[3] / t["entry"] - 1))
+                        why = strategies[p].custom_exit(pair=p, trade=compat.TradeView(p, t, date), current_time=date, current_rate=bar[3], current_profit=t["side"] * (bar[3] / t["entry"] - 1))
                         if why:
                             t["force"] = why if isinstance(why, str) else "custom_exit"
         for p in present:
@@ -252,10 +264,59 @@ def trade_stats(trades):
     """Figures on closed trades, in money: profit factor is the money won over the money lost; ratios without meaning are None."""
     profit = np.array([t.profit for t in trades], dtype=float)
     won, lost = profit[profit > 0], profit[profit < 0]
-    return {"closed_trades": len(trades), "win_rate": float(len(won) / len(trades)) if len(trades) else None,
+    whole = [t for t in trades if t.reason != "partial_exit"]  # a part of a position that left is not a trade of its own for the count, the win rate and the extremes
+    won_whole = sum(t.profit > 0 for t in whole)
+    return {"closed_trades": len(whole), "win_rate": float(won_whole / len(whole)) if len(whole) else None,
             "profit_factor": float(won.sum() / -lost.sum()) if len(lost) else None, "profit": float(profit.sum()) if len(trades) else 0.0,
-            "average_minutes": float(np.mean([t.minutes for t in trades])) if len(trades) else None,
-            "best": float(max(t.ratio for t in trades)) if len(trades) else None, "worst": float(min(t.ratio for t in trades)) if len(trades) else None}
+            "average_minutes": float(np.mean([t.minutes for t in whole])) if whole else None,
+            "best": float(max(t.ratio for t in whole)) if whole else None, "worst": float(min(t.ratio for t in whole)) if whole else None}
+
+
+def more_stats(trades, equity):
+    """Figures a trader asks for beyond the headline ones: expectancy, SQN, streaks, time in a trade, drawdown dates, long/short split."""
+    out = {}
+    trades = [t for t in trades if t.reason != "partial_exit"]  # whole trades only: a cut is a part of one
+    if len(trades):
+        ratio = np.array([t.ratio for t in trades], float)
+        profit = np.array([t.profit for t in trades], float)
+        wins, losses = ratio[ratio > 0], ratio[ratio <= 0]
+        out["expectancy"] = float(profit.mean())
+        out["expectancy_ratio"] = float(ratio.mean())  # the average gain per trade, as a fraction of its stake
+        out["sqn"] = float(np.sqrt(min(len(ratio), 100)) * ratio.mean() / ratio.std(ddof=1)) if len(ratio) > 2 and ratio.std(ddof=1) > 0 else None
+        for key, want in (("max_consecutive_wins", True), ("max_consecutive_losses", False)):
+            best = run = 0
+            for r in ratio:
+                run = run + 1 if (r > 0) == want else 0
+                best = max(best, run)
+            out[key] = best
+        out["average_win"], out["average_loss"] = (float(wins.mean()) if len(wins) else None), (float(losses.mean()) if len(losses) else None)
+        winners, losers = [t.minutes for t in trades if t.ratio > 0], [t.minutes for t in trades if t.ratio <= 0]
+        out["minutes_winners"], out["minutes_losers"] = (float(np.mean(winners)) if winners else None), (float(np.mean(losers)) if losers else None)
+        out["long_trades"], out["short_trades"] = sum(t.side > 0 for t in trades), sum(t.side < 0 for t in trades)
+        out["long_profit"], out["short_profit"] = float(sum(t.profit for t in trades if t.side > 0)), float(sum(t.profit for t in trades if t.side < 0))
+    if equity is not None and len(equity) > 2:
+        peak = equity.cummax()
+        under = equity < peak
+        fall = (equity / peak - 1.0)
+        trough = fall.idxmin()
+        top = equity.loc[:trough].idxmax()
+        out["drawdown_from"], out["drawdown_low"] = str(top), str(trough)
+        out["drawdown_days"] = float((trough - top) / pd.Timedelta(days=1))
+        longest, start, last = pd.Timedelta(0), None, equity.index[0]  # the longest time from a peak until the account is back at it
+        for date, flag in under.items():
+            if flag and start is None:
+                start = last
+            if not flag:
+                last = date
+            if not flag and start is not None:
+                longest, start = max(longest, date - start), None
+        if start is not None:
+            longest = max(longest, equity.index[-1] - start)
+        out["longest_under_water_days"] = float(longest / pd.Timedelta(days=1))
+        daily = equity.groupby(equity.index.normalize()).last().pct_change().dropna()
+        if len(daily):
+            out["best_day"], out["worst_day"] = float(daily.max()), float(daily.min())
+    return out
 
 
 def by_pair(trades, frames, start=None):

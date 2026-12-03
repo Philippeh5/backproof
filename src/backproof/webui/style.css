@@ -48,3 +48,34 @@ img.picture{max-width:100%;border-radius:8px;background:#fff}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;margin:2px 0 6px}.legend span{display:inline-flex;gap:6px;align-items:center}
 #tip{position:fixed;z-index:9;pointer-events:none;background:var(--card);color:var(--ink);border:1px solid var(--soft);border-radius:8px;padding:6px 10px;
 font-size:12.5px;white-space:pre-line;max-width:280px;box-shadow:0 4px 14px #0003}
+nav{display:flex;gap:4px;flex-wrap:wrap;margin-left:12px}nav a{color:var(--soft);text-decoration:none;padding:6px 12px;border-radius:8px;font-size:14px}
+nav a:hover{background:var(--info-bg);color:var(--ink)}nav a[aria-current="page"]{background:var(--info-bg);color:var(--ink);font-weight:600}
+.notice{margin:0;padding:0 20px}.notice:empty{display:none}.notice{padding:8px 20px}
+.page{max-width:1100px;margin:auto;padding:18px 20px 60px}.intro{margin-bottom:14px}.intro h2{font-size:22px}.intro p{margin:4px 0;color:var(--soft)}
+.split{display:grid;grid-template-columns:260px minmax(0,1fr);gap:18px;align-items:start}@media (max-width:820px){.split{grid-template-columns:minmax(0,1fr)}}
+#v-advanced .split{grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr))}
+.steps{display:flex;flex-direction:column;gap:14px}.step h2{font-size:17px;display:flex;gap:10px;align-items:center}
+.num{display:inline-flex;width:26px;height:26px;border-radius:99px;background:var(--accent);color:#fff;align-items:center;justify-content:center;font-size:14px}
+@media (prefers-color-scheme:dark){.num{color:#10131a}}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px}
+.cond{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:end}
+@media (max-width:640px){.cond{grid-template-columns:minmax(0,1fr)}}
+.ind{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}.ind label{flex:1 1 110px}.ind label:first-child{flex:1 1 200px}
+button.small{padding:3px 9px;font-size:12px}button.danger{color:var(--bad)}
+.preview{background:var(--info-bg);border:1px solid var(--line);border-radius:12px;padding:12px 14px}.preview.error{background:var(--bad-bg)}
+.preview b{display:block;margin-bottom:2px}
+.stepper{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}.stepper span{padding:4px 12px;border-radius:99px;background:var(--mid);color:var(--soft);font-size:13px}
+.stepper span.on{background:var(--accent);color:#fff}.stepper span.done{background:var(--good-bg);color:var(--good)}
+@media (prefers-color-scheme:dark){.stepper span.on{color:#10131a}}
+.choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.choices button{text-align:left;display:flex;flex-direction:column;gap:2px;padding:10px 12px;height:100%}.choices button small{color:var(--soft)}
+.choices button[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent);background:var(--info-bg)}
+.cmd{font-family:ui-monospace,monospace;background:var(--mid);padding:10px 12px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+.okline{color:var(--good)}.missing{color:var(--warn)}
+.prose{line-height:1.6}.prose h1{font-size:24px;margin:0 0 10px}.prose h2{font-size:18px;margin:18px 0 6px}.prose ul{padding-left:20px}.prose code{background:var(--mid);padding:1px 5px;border-radius:5px;font-size:13px}
+.prose pre{background:var(--mid);padding:10px 12px;border-radius:8px;overflow-x:auto}.prose pre code{background:none;padding:0}
+.help-link{text-align:left}.help-link[aria-current="true"]{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 10px;max-width:100%}
+input[type="password"]{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 10px;max-width:100%}
+.view[hidden]{display:none}.stack>button,.card>button{align-self:flex-start}

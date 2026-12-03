@@ -102,3 +102,21 @@ def install_shim():
         setattr(abstract, name, globals()[name])
     top.abstract, top._backproof = abstract, True
     sys.modules["talib"], sys.modules["talib.abstract"] = top, abstract
+
+
+def HIGHEST(data, timeperiod=14, price="high"):
+    return _real(data, price).rolling(timeperiod).max()
+
+
+def LOWEST(data, timeperiod=14, price="low"):
+    return _real(data, price).rolling(timeperiod).min()
+
+
+def ROC(data, timeperiod=10, price="close"):
+    """Rate of change in percent, as TA-Lib's ROC."""
+    s = _real(data, price)
+    return (s / s.shift(timeperiod) - 1.0) * 100.0
+
+
+def STDDEV(data, timeperiod=5, price="close"):
+    return _real(data, price).rolling(timeperiod).std(ddof=0)

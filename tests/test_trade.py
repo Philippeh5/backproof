@@ -304,3 +304,16 @@ def test_nothing_is_answered_before_the_old_messages_were_dropped():
     assert bot.drain() is False and bot.offset == 0
     bot.wait(8, lambda text: answered.append(text) or "x", clock=lambda: next(ticks))
     assert "/forceexit all" not in answered  # the first successful poll was the drain, which forgot it
+
+
+def test_the_equity_stop_writes_the_stop_file_when_the_profit_falls_from_its_best(desk):
+    desk.cycle()  # holds 1.998 units bought at 50 (cost 99.9)
+    desk.journal.add(client_id="s", pair="BTC/USDT", outcome="fill", side="sell", units=1.998, price=60.0, fee_quote=0.0, at="2026-12-01T10:00:00")  # a closed trade: +19.98
+    desk.journal.add(client_id="b2", pair="BTC/USDT", outcome="fill", side="buy", units=2.0, price=50.0, fee_quote=0.0, at="2026-12-01T11:00:00")  # open again, cost 100
+    desk.venue.price = lambda pair: 50.0
+    out = desk.cycle(equity_stop=25.0)
+    assert out["equity_stop"] is None and not desk.stop.exists()  # best +19.98, now +19.98: no fall
+    desk.venue.price = lambda pair: 30.0  # the open trade loses 40: +19.98 - 40 = -20.02, a fall of 40 from the best
+    out = desk.cycle(equity_stop=25.0)
+    assert out["equity_stop"]["limit"] == 25.0 and out["equity_stop"]["peak"] == pytest.approx(19.98) and desk.stop.exists() and "equity stop" in desk.stop.read_text()
+    assert desk.cycle() == {"halted": True}  # and the next cycle sends nothing

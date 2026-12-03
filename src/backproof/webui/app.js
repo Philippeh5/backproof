@@ -240,7 +240,7 @@ async function refresh() {
   if (broken.length) $("#error").textContent = broken.join(" · ");
 }
 let timer, finished = -1, watched = null;
-const reportOf = j => j.result && j.result.report ? j.result.report.split(/[\\/]/).pop().replace(/\.md$/, "") : null;
+const reportOf = j => j.result && j.result.report ? j.result.report.split(/[\\/]/).pop().replace(/\.(md|json)$/, "") : null;
 async function poll() {
   clearTimeout(timer);
   const jobs = await api("/api/jobs");
@@ -252,14 +252,15 @@ async function poll() {
   const count = jobs.filter(j => !["waiting", "running"].includes(j.state)).length;
   if (count !== finished) { finished = count; await refresh(); if (overview) rebuild(); }
   const mine = jobs.find(j => j.id === watched);
-  if (mine && reportOf(mine)) { watched = null; await show(reportOf(mine)); }
+  if (mine && reportOf(mine)) { watched = null; await show(reportOf(mine)); if (window.go) window.go("results"); }
   if (count !== jobs.length) timer = setTimeout(poll, 1500);
 }
-(async () => {
+window.ready = (async () => {
   await refresh();
   buildForm();
   buildDownload();
   buildSform().catch(e => { $("#sform-error").textContent = e.message; });
   if (overview.reports.length) await show(overview.reports[0], false);
   await poll();
-})().catch(e => { $("#error").textContent = e.message; });
+})();
+window.ready.catch(e => { $("#error").textContent = e.message; });

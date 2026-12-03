@@ -33,4 +33,4 @@ command that reproduces it on the period the search ran on (the `--timerange` le
 command gives the same trades and profit as the epoch did. A strategy that fails the look-ahead check is refused before the search.
 
 **The best epoch is saved.** Like Freqtrade, `hyperopt` writes `strategies/<Strategy>.json` (parameters and exits of the best epoch) and the next runs of that strategy use it, unless you type
-other values; delete the file to go back, or give `--disable-param-export`. A file that `hyperopt` did not write is never overwritten, and a file that does not fit the strategy is refused by name.
+other values; delete the file to go back, or give `--disable-param-export`. The best epoch is **not** saved when it lost money on the data kept out of the search. A file that `hyperopt` did not write is never overwritten, and a file that does not fit the strategy is refused by name.

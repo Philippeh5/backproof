@@ -125,3 +125,23 @@ def test_a_wrong_mode_in_the_web_spec_is_a_400_not_a_500(ws):
         web.App(ws).form_spec("live", None)
     with pytest.raises(UsageError):
         web.App(ws).start({"command": "form", "strategy": "S", "values": {}})
+
+
+def test_validate_is_a_mode_of_the_form_and_the_web_runs_it_and_flags_become_booleans(ws):
+    assert forms.command_text("validate", {"strategy": "SmaCross", "pairs": ["BTC/USDT"], "timerange": "20240101-", "enable_protections": True}) == \
+        "backproof validate -s SmaCross --pairs BTC/USDT --timerange 20240101- --enable-protections"
+    from backproof import web
+    made = web.App(ws).form_command({"mode": "validate", "strategy": "SmaCross", "values": {"pairs": "BTC/USDT", "enable_dynamic_pairlist": True}})
+    assert made["command"] == "backproof validate -s SmaCross --pairs BTC/USDT --enable-dynamic-pairlist"
+    assert "--epochs" not in forms.argv("validate", {"strategy": "X", "epochs": 5})
+
+
+def test_a_zero_is_a_value_and_odd_numbers_and_choices_are_refused(ws):
+    assert forms.command_text("backtest", {"strategy": "S", "fee": 0}) == "backproof backtest -s S --fee 0"
+    assert forms.command_text("hyperopt", {"strategy": "S", "holdout": 0, "random_state": 0}) == "backproof hyperopt -s S --random-state 0 --holdout 0"
+    from backproof import web
+    app = web.App(ws)
+    assert app.form_command({"mode": "hyperopt", "strategy": "S", "values": {"holdout": 0, "fee": 0}})["command"] == "backproof hyperopt -s S --fee 0.0 --holdout 0.0"
+    for bad in ({"fee": "1_0"}, {"fee": "-1.0"}, {"fee": "0.5"}, {"holdout": "5.0"}, {"export": "../../x"}, {"breakdown": "year"}, {"exit.stoploss": "1e999"}, {"param.fast": "NaN"}):
+        with pytest.raises(UsageError):
+            app.form_command({"mode": "backtest", "strategy": "S", "values": bad})

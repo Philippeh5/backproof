@@ -12,16 +12,17 @@ from backproof import strategy
 from backproof.workspace import UsageError
 
 EXITS = ("stoploss", "minimal_roi", "trailing_stop", "trailing_stop_positive", "trailing_stop_positive_offset", "trailing_only_offset_is_reached")
-LOSSES = ("SharpeHyperOptLoss",)
+MODES = ("backtest", "validate", "hyperopt", "trade", "ai")
 # name, flag, kind, label, modes, asked (True: a question by default; False: with --all)
 FIELDS = (
-    ("strategy", "-s", "text", "Strategy", ("backtest", "hyperopt", "trade", "ai"), True),
-    ("pairs", "--pairs", "list", "Pairs (BTC/USDT ETH/USDT)", ("backtest", "hyperopt", "trade", "ai"), True),
-    ("exchange", "--exchange", "text", "Exchange", ("backtest", "hyperopt", "trade", "ai"), False),
-    ("timeframe", "--timeframe", "text", "Bar length (1h, 4h, 1d...)", ("backtest", "hyperopt", "trade", "ai"), True),
-    ("timerange", "--timerange", "text", "Period YYYYMMDD-YYYYMMDD", ("backtest", "hyperopt", "ai"), True),
-    ("stake_amount", "--stake-amount", "stake", "Stake per trade (amount or unlimited)", ("backtest", "hyperopt", "trade", "ai"), True),
-    ("max_open_trades", "--max-open-trades", "int", "Open trades at most", ("backtest", "hyperopt", "trade", "ai"), True),
+    ("strategy", "-s", "text", "Strategy", MODES, True),
+    ("pairs", "--pairs", "list", "Pairs (BTC/USDT ETH/USDT)", MODES, True),
+    ("exchange", "--exchange", "text", "Exchange", MODES, False),
+    ("timeframe", "--timeframe", "text", "Bar length (1h, 4h, 1d...)", MODES, True),
+    ("timerange", "--timerange", "text", "Period YYYYMMDD-YYYYMMDD", ("backtest", "validate", "hyperopt", "ai"), True),
+    ("stake_amount", "--stake-amount", "stake", "Stake per trade (amount or unlimited)", MODES, True),
+    ("max_open_trades", "--max-open-trades", "int", "Open trades at most", MODES, True),
+    ("fee", "--fee", "float", "Fee per trade (a fraction: 0.001 is 0.1%)", ("backtest", "validate", "hyperopt", "ai"), False),
     ("epochs", "--epochs", "int", "Epochs (candidates to try)", ("hyperopt",), True),
     ("spaces", "--spaces", "list", "Spaces (buy roi stoploss trailing all)", ("hyperopt",), False),
     ("hyperopt_loss", "--hyperopt-loss", "text", "What to minimise", ("hyperopt",), False),
@@ -31,6 +32,8 @@ FIELDS = (
     ("holdout", "--holdout", "float", "Share kept out of the search", ("hyperopt",), False),
     ("breakdown", "--breakdown", "list", "Profit by day, week or month", ("backtest", "ai"), False),
     ("export", "--export", "text", "Write the trades (trades)", ("backtest", "ai"), False),
+    ("enable_protections", "--enable-protections", "bool", "Apply the protections of the strategy", ("backtest", "validate", "hyperopt", "ai"), False),
+    ("enable_dynamic_pairlist", "--enable-dynamic-pairlist", "bool", "Apply the pairlists of backproof.json", ("backtest", "validate", "hyperopt", "ai"), False),
     ("daily_loss_limit", "--daily-loss-limit", "float", "Daily loss limit (optional)", ("trade",), False),
     ("max_slippage", "--max-slippage", "float", "Largest slippage tolerated (optional)", ("trade",), False),
     ("every", "--every", "int", "Seconds between cycles", ("trade",), False),
@@ -41,7 +44,9 @@ KINDS = {n: (f, k, label, modes, asked) for n, f, k, label, modes, asked in FIEL
 NUMBERS = {"int": int, "float": float}
 SAFE = re.compile(r"[A-Za-z0-9_./:][A-Za-z0-9_./:\-]{0,79}")  # never a leading "-": a word cannot become an option
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,59}")
-MINIMUM = {"max_open_trades": 1, "epochs": 1, "min_trades": 1, "early_stop": 1, "every": 1, "stake_amount": 1e-12, "holdout": 0.0}
+MINIMUM = {"max_open_trades": 1, "epochs": 1, "min_trades": 1, "early_stop": 1, "every": 1, "stake_amount": 1e-12, "holdout": 0.0, "fee": 0.0}
+MAXIMUM = {"max_open_trades": 1000, "epochs": 500, "holdout": 0.9, "fee": 0.02, "daily_loss_limit": 1e12, "max_slippage": 1.0}
+CHOICES = {"export": ("trades",)}
 
 
 def fields(mode):
@@ -63,7 +68,7 @@ def defaults(ws, mode, name=None):
     out["stake_amount"], out["max_open_trades"] = (cfg["stake_amount"], "backproof.json"), (cfg["max_open_trades"], "backproof.json")
     if mode == "hyperopt":
         out.update(epochs=(100, "built in"), hyperopt_loss=("SharpeHyperOptLoss", "built in"), min_trades=(10, "built in"), holdout=(0.3, "built in"),
-                   random_state=(cfg["seed"], "backproof.json"), spaces=(["buy", "roi", "stoploss"], "built in"))
+                   random_state=(cfg["seed"], "backproof.json"), spaces=(["buy", "sell", "roi", "stoploss", "trailing"], "built in"))
     if cls is not None:
         for e in EXITS:
             if getattr(cls, e, None) not in (None, False, 0.0):
@@ -92,6 +97,8 @@ def parse(kind, text, choices=None):
             return text
         kind = "float"
     if kind in NUMBERS:
+        if not re.fullmatch(r"[-+]?\d+(\.\d+)?([eE][-+]?\d+)?", text):
+            raise UsageError(f"expected a number ({kind})")
         try:
             value = NUMBERS[kind](text)
         except ValueError:
@@ -104,9 +111,14 @@ def parse(kind, text, choices=None):
     return text
 
 
+def _unset(value):
+    """Nothing given: None, empty text, an empty list, or False. A number 0 IS given (`--fee 0`, `--holdout 0`)."""
+    return value is None or value is False or (isinstance(value, (str, list)) and not value)
+
+
 def argv(mode, values):
     """The command for the values the user set. Keys: field names, `param.NAME`, `exit.NAME`; a missing key follows the strategy and the settings."""
-    if mode not in ("backtest", "hyperopt", "trade", "ai"):
+    if mode not in MODES:
         raise UsageError("unknown mode")
     if mode == "ai" and not values.get("strategy"):
         values = {**values, "strategy": "AdaptiveModel"}
@@ -115,7 +127,7 @@ def argv(mode, values):
     out = ["backtest" if mode == "ai" else mode]
     allowed = {f[0] for f in fields(mode)}
     for name, flag, kind, _, modes, _ in FIELDS:
-        if name not in values or name not in allowed or values[name] in (None, "", [], False):
+        if name not in values or name not in allowed or _unset(values[name]):
             continue
         value = values[name]
         if kind == "bool":
@@ -202,7 +214,7 @@ JSONISH = re.compile(r'[0-9{}":., \-eE+]{1,200}|true|false')
 
 def from_web(mode, body):
     """The command for a web request, every value checked; the page never sets `live`."""
-    if mode not in ("backtest", "hyperopt", "trade", "ai"):
+    if mode not in MODES:
         raise UsageError("unknown mode")
     name = body.get("strategy") or ("AdaptiveModel" if mode == "ai" else "")
     if not isinstance(name, str) or not NAME.fullmatch(name):
@@ -222,15 +234,31 @@ def from_web(mode, body):
             values[key] = parse(kind, " ".join(map(str, raw)) if isinstance(raw, list) else str(raw))
             if key in MINIMUM and values[key] != "unlimited" and not values[key] >= MINIMUM[key]:
                 raise UsageError(f"{key}: too small")
+            if key in MAXIMUM and values[key] != "unlimited" and not values[key] <= MAXIMUM[key]:
+                raise UsageError(f"{key}: too large")
+            if key in CHOICES and values[key] not in CHOICES[key]:
+                raise UsageError(f"{key}: one of {', '.join(CHOICES[key])}")
+            if key == "breakdown" and any(w not in ("day", "week", "month") for w in values[key]):
+                raise UsageError("breakdown: day, week or month")
+            if key == "spaces" and any(w not in ("default", "all", "buy", "sell", "enter", "exit", "roi", "stoploss", "trailing", "protection", "trades") for w in values[key]):
+                raise UsageError("spaces: buy, sell, roi, stoploss, trailing, protection, trades or all")
         elif key.startswith("param."):
             if not NAME.fullmatch(key[6:]) or isinstance(raw, (dict, list)):
                 raise UsageError(f"{key}: invalid")
+            if isinstance(raw, float) and raw != raw or (isinstance(raw, (int, float)) and not isinstance(raw, bool) and abs(raw) > 1e15) or (isinstance(raw, str) and raw.lower().lstrip("+-") in ("nan", "inf", "infinity")) or (isinstance(raw, float) and raw in (float("inf"), float("-inf"))):
+                raise UsageError(f"{key}: expected a finite value")
             values[key] = parse("text", str(raw)) if not isinstance(raw, (bool, int, float)) else raw
         elif key.startswith("exit.") and key[5:] in EXITS:
             text = raw if isinstance(raw, str) else json.dumps(raw)
             if not JSONISH.fullmatch(text):
                 raise UsageError(f"{key}: expected a number, true/false or a JSON object")
-            json.loads(text)
+            try:
+                parsed = json.loads(text, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+                numbers = [parsed] if not isinstance(parsed, dict) else [*parsed.keys(), *parsed.values()]
+                if any(isinstance(n, float) and abs(n) == float("inf") for n in numbers):
+                    raise ValueError("infinite")
+            except ValueError:
+                raise UsageError(f"{key}: expected a finite number, true/false or a JSON object") from None
             values[key] = text
         else:
             raise UsageError(f"{key} is not a setting of {mode}")

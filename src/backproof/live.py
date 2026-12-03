@@ -84,6 +84,12 @@ def check_limits(limits):
         raise UsageError("the stake, the number of open trades and the daily loss limit (if any) must be positive")
 
 
+def _when(text):
+    """A journal time as an aware UTC datetime (a time written without a zone is UTC)."""
+    moment = datetime.fromisoformat(text)
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
 def now_utc():
     return datetime.now(timezone.utc)
 
@@ -163,7 +169,7 @@ class Book:
                 t["proceeds"] += sold * price - fee
                 if t["units"] <= 1e-9 * t["bought"] or (is_dust is not None and is_dust(pair, t["units"])):
                     profit = t["proceeds"] - t["cost"]
-                    minutes = int((datetime.fromisoformat(r["at"]) - datetime.fromisoformat(t["opened"])).total_seconds() // 60)
+                    minutes = int((_when(r["at"]) - _when(t["opened"])).total_seconds() // 60)
                     closed.append({"pair": pair, "opened": t["opened"], "closed": r["at"], "units": t["bought"], "cost": t["cost"], "proceeds": t["proceeds"],
                                    "profit": profit, "ratio": profit / t["cost"] if t["cost"] else 0.0, "minutes": minutes})
                     del open_[pair]
