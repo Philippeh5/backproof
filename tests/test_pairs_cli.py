@@ -92,7 +92,7 @@ def test_strategy_exits_are_applied_here_and_refused_everywhere_else(pairs):
                     ["walk-forward", "-s", "WithExits"], ["compare", "-s", "WithExits", "SmaCross"]):
         code, out = run(pairs, *command, "--json")
         error = json.loads(out)["error"]
-        assert code == 2 and "stoploss" in error and "--pairs" in error, (command, error)
+        assert code == 2 and "minimal_roi" in error and "--pairs" in error, (command, error)  # the plain stoploss is applied by the one-market engine; roi and trailing are not
 
 
 @pytest.mark.parametrize("name,word", [("Bad", "stoploss"), ("Both", "not both")])

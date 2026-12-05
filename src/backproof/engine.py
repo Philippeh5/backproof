@@ -4,7 +4,7 @@ A strategy receives one finished bar at a time and answers with a target exposur
 long). The order is filled at the NEXT bar's open with fee and slippage, so a decision can never use the price it trades at.
 Short positions pay no borrowing or funding cost: results with shorts are optimistic.
 
-Stops and targets (`stop_loss`, `take_profit`, as fractions of the entry price) act inside a bar. A single bar does not say
+Stops and targets (`stop_loss`, or the plain `stoploss` of a rules strategy, and `take_profit`, as fractions of the entry price) act inside a bar. A single bar does not say
 which of the two was reached first, so the stop is assumed to come first and such bars are counted as ambiguous. Give finer
 `detail` bars to replay what happened inside each bar.
 """
@@ -57,19 +57,26 @@ def exit_level(side, entry, stop, take, high, low, opening, take_first=False):
     return None
 
 
-def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=None, detail=None, take_first=False):
+def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=None, detail=None, take_first=False, slippage_model=None):
     """Backtest. Bars before `trade_from` only feed the strategy; no order is placed for them.
+
+    `slippage_model`: a `backproof.slippage.Model`; its extra slippage (volatility and order size, known at the previous close) is
+    added to `slippage` on every fill, stops and targets included.
 
     `detail`: finer bars of the same market, used only to replay stops and targets inside each bar.
     `take_first`: when a bar reaches both, assume the target came first (only used to measure how much the order matters).
     """
     from backproof import trades as pairs_mode
-    pairs_mode.refuse_pairs_only(strategy)
+    pairs_mode.refuse_pairs_only(strategy, single_market=True)
     strategy.prepare(prices.copy())
+    known = None if slippage_model is None else slippage_model.known(prices)
+
+    def rate(i, order):  # the slippage of an order placed after bar i-1 closed
+        return slippage if known is None else slippage + float(slippage_model.extra(known[0][i - 1], known[1][i - 1], order))
     units, target, pending, trades, paid = 0.0, 0.0, None, 0, 0.0
     start = None if trade_from is None else pd.Timestamp(trade_from)
     equity, targets = [], []
-    stop, take = getattr(strategy, "stop_loss", None), getattr(strategy, "take_profit", None)
+    stop, take = strategy.stop_level(), getattr(strategy, "take_profit", None)
     entry, stops, takes, ambiguous = None, 0, 0, 0
     rounds, opened = [], None  # opened: (date, account value just before the position was taken)
     fine = None
@@ -83,7 +90,8 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
         if pending is not None:  # 1. fill the previous decision at today's open
             total = cash + units * bar.open
             delta = pending * max(total, 0) / bar.open - units
-            price = bar.open * (1 + slippage if delta > 0 else 1 - slippage)
+            slip = rate(i, delta * bar.open)
+            price = bar.open * (1 + slip if delta > 0 else 1 - slip)
             if delta > 0 and units >= 0:  # a long never spends more than the cash it has, fee included
                 delta = min(delta, max(cash, 0) / (price * (1 + fee)))
             cost = abs(delta) * price * fee
@@ -114,7 +122,7 @@ def run(prices, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
                 hit = exit_level(side, entry, stop, take, high, low, opening, take_first)
                 if hit:
                     level, kind, both = hit
-                    price = level * (1 - side * slippage)
+                    price = level * (1 - side * rate(i, units * level))
                     cost = abs(units) * price * fee
                     cash += units * price - cost
                     paid += cost

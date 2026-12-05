@@ -6,6 +6,8 @@ from backproof.strategy import Strategy
 
 
 class Cheater(Strategy):
+    """A deliberate cheat (reads tomorrow's close): the example that `validate` must reject for look-ahead."""
+
     def prepare(self, prices):
         self.tomorrow_up = (prices.close.shift(-1) > prices.close).to_dict()
 

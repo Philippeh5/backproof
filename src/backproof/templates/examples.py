@@ -5,6 +5,8 @@ from backproof.strategy import Strategy
 
 
 class BuyAndHold(Strategy):
+    """Buys on the first bar and never sells: the yardstick every other strategy is compared with."""
+
     def on_bar(self, bar):
         return 1.0
 

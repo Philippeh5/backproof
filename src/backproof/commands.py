@@ -1,22 +1,24 @@
 """One function per command: returns (data, markdown text, exit code)."""
 import hashlib
 import json
+import os
 import re
 import shlex
 import sys
+import time
 import types
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from backproof import charts, data, download, engine, hyperopt, ids, pairs_validate as pairs_checks, paper, trades as trades, ml, mlcv, multi, optimize, report, rules, strategy, stress, validate
+from backproof import charts, data, download, engine, hyperopt, ids, trials as trials_ledger, pairs_validate as pairs_checks, paper, trades as trades, ml, mlcv, multi, optimize, report, rules, strategy, stress, validate
 from backproof.quant import cointegration, frontier, garch, hedging, options, overfit, pairs, portfolio, regimes, risk, sizing, trees
 from backproof.workspace import DEFAULTS, OPTIONAL_LIBRARIES, UsageError, create
 
 
 MAX_CELLS = 20_000_000  # simulated prices held in memory at once
-DEFAULT_OPTIONS = {"blocks": 12, "metric": "sharpe", "train": 730, "test": 180, "jobs": 1, "enable_protections": False, "enable_dynamic_pairlist": False}
+DEFAULT_OPTIONS = {"quick": False, "blocks": 12, "metric": "sharpe", "train": 730, "test": 180, "jobs": 1, "enable_protections": False, "enable_dynamic_pairlist": False}
 
 
 def parameters(cls, pairs_):
@@ -110,7 +112,7 @@ def detail_of(ws, a, prices):
 def key_for(ws, a, base):
     """Report name. A run with other settings gets its own file instead of replacing the standard one."""
     changed = {k: getattr(a, k, None) for k in ("param", "start", "end", "detail", "blocks", "metric", "train", "test", *PAIRS_OPTIONS, "epochs", "hyperopt_loss", "min_trades",
-                                                                           "random_state", "early_stop", "holdout", "spaces", "jobs", "enable_protections", "enable_dynamic_pairlist")}
+                                                                           "random_state", "early_stop", "holdout", "spaces", "jobs", "enable_protections", "enable_dynamic_pairlist", "quick")}
     changed = {k: v for k, v in changed.items() if v not in (None, DEFAULT_OPTIONS.get(k))}
     changed.update({k: ws.config[k] for k in ("fee", "slippage", "cash", "seed") if ws.config[k] != DEFAULTS[k]})
     if not changed:
@@ -121,7 +123,7 @@ def key_for(ws, a, base):
 def init(a):
     created = create(a.path)
     text = (f"User directory ready in {a.path}\n" + "".join(f"- {c}\n" for c in created) +
-            f"\nNext: backproof --dir {a.path} backtest -s SmaCross" if created else f"{a.path} was already complete; nothing changed.")
+            f"\nNext: cd {a.path} && backproof doctor   (then: backproof backtest -s SmaCross)" if created else f"{a.path} was already complete; nothing changed.")
     return {"directory": str(a.path), "created": created}, text, 0
 
 
@@ -138,8 +140,13 @@ def new_strategy(a, ws):
 def list_strategies(a, ws):
     found, errors = strategy.load_all(ws)
     rows = [{"name": n, "multi": c.multi, "params": c.params, "grid": c.grid, "doc": (c.__doc__ or "").strip().split("\n")[0]} for n, c in sorted(found.items())]
-    text = report.table(["Strategy", "Parameters", "Description"], [(r["name"], r["params"] or "—", r["doc"]) for r in rows])
+    for r in rows:
+        if r["name"] == "Cheater" and "cheat" not in r["doc"].lower():  # a directory made by an earlier version has no description of it
+            r["doc"] = "A deliberate cheat (reads tomorrow's close): the example that `validate` must reject for look-ahead."
+    long = getattr(a, "long", False)
+    text = report.table(["Strategy", "Description", *(["Parameters"] if long else [])], [(r["name"], r["doc"] or "—", *([r["params"] or "—"] if long else [])) for r in rows])
     text += "".join(f"\n\n{file} did not load: {why}" for file, why in errors.items())
+    text += "\n\nTry one: `backproof validate -s NAME` (`--long` shows the parameters)." if rows and not long else ""
     return {"strategies": rows, "errors": errors}, text, 0
 
 
@@ -252,17 +259,20 @@ def backtest(a, ws):
     picture = charts.picture(ws, name, graphs)
     trades = engine.trade_stats(result.rounds)
     levels = instance(cls, params)
-    has_levels = bool(levels.stop_loss or levels.take_profit)
+    has_levels = bool(levels.stop_level() or levels.take_profit)
     out = {"strategy": cls.__name__, "params": {**cls.params, **params}, "symbol": symbol, "start": str(prices.index[0].date()),
            "end": str(prices.index[-1].date()), "metrics": mine, **trades, "trades": result.trades, "fees": result.fees, "buy_and_hold": reference, "plot": picture,
            "stops": result.stops, "targets_reached": result.takes, "ambiguous_bars": result.ambiguous, "detail": a.detail}
-    text = (f"**{cls.__name__} on {symbol}**, {out['start']} to {out['end']}, fee {ws.config['fee']:.2%} and slippage {ws.config['slippage']:.2%}\n\n"
+    out["figures"] = validate.track_figures(result.equity, periods, hold.equity, result.targets, len(result.rounds))
+    out["demo_data"] = bool(report.demo_names(symbol))
+    text = (report.demo_banner(symbol) + f"**{cls.__name__} on {symbol}**, {out['start']} to {out['end']}, fee {ws.config['fee']:.2%} and slippage {ws.config['slippage']:.2%}\n\n"
             + report.table(report.METRIC_HEADERS, [report.metric_row(cls.__name__, mine, result.trades), report.metric_row("Buy and hold", reference, hold.trades)])
             + f"\n\nClosed trades: {trades['round_trips']} · won {report.ratio(trades['win_rate'], '.0%')} · "
-              f"profit factor {report.ratio(trades['profit_factor'])}"
+              f"profit factor {report.ratio(trades['profit_factor'])} (the Trades column counts orders: opening and closing a position is two)"
             + (f"\n\n{result.stops} stops and {result.takes} targets; {result.ambiguous} bars reached both and were counted as stops."
                if has_levels else "")
             + ("\n\nThis strategy has no stop or target: --detail changes nothing." if detail is not None and not has_levels else "")
+            + figures_block(out["figures"])
             + f"\n\nA backtest alone proves little: `backproof validate -s {cls.__name__}`")
     out["report"] = report.save(ws, name, out, text, graphs)
     return out, text, 0
@@ -298,6 +308,7 @@ def overrides(items):
 
 def load_pairs(a, ws, cls, params):
     """Everything the multi-pair commands share: the pairs, their bars cut at the end of the period, and the first date to trade."""
+    trades.refuse_slippage_model(ws.config)
     fee = getattr(a, "fee", None)
     if fee is not None:  # --fee as in Freqtrade: the fee per trade for this run, a fraction (0.001 is 0.1%)
         if not 0 <= fee <= 0.02:
@@ -316,6 +327,10 @@ def load_pairs(a, ws, cls, params):
         raise UsageError("no pair: use --pairs BTC/USDT ETH/USDT, or set pair_whitelist in backproof.json (`backproof new-config`)")
     if any(download.META.search(p) for p in pairs):
         raise UsageError("name the pairs: patterns are for download-data")
+    for p in pairs:
+        if "/" not in p and (ws.data / f"{p}.csv").is_file():  # DEMO_A: a price file, not a pair
+            raise UsageError(f"{p} is a price file, not a pair: for one market write --symbol {p} (or --symbols A B for several). "
+                             "--pairs wants BASE/QUOTE (BTC/USDT) and candles from `backproof download-data`")
     probe = instance(cls, params)
     timeframe = a.timeframe or probe.timeframe or ws.config["timeframe"]
     ids.step(timeframe)
@@ -417,6 +432,7 @@ def pairs_backtest(a, ws, cls, params):
 
 
 def run_hyperopt(a, ws):
+    trades.refuse_slippage_model(ws.config)
     if a.holdout is not None and not 0 <= a.holdout < 0.9:
         raise UsageError("--holdout is the share of the period kept out of the search, from 0 to 0.9 (default 0.3)")
     cls = strategy.get(ws, a.strategy)
@@ -470,11 +486,12 @@ def run_hyperopt(a, ws):
         m, stat = engine.metrics(result.equity, periods), trades.trade_stats(result.trades)
         unseen.append({"epoch": e.number, "trades": stat["closed_trades"], "profit": stat["profit"], "return": m["return"], "sharpe": m["sharpe"],
                        "max_drawdown": m["max_drawdown"]})
+    trials_ledger.record(ws, cls.__name__, {trials_ledger.key_of(e.params, e.exits, f"{timeframe}:{','.join(pairs)}"): e.sharpe for e in done}, "hyperopt")  # the count `validate` deflates by
     luck = None
     if enough:
         klass = hyperopt.with_exits(cls, enough[0].exits)
         best_run = trades.run(train, lambda p: build(klass, enough[0].params), rules_of(build(klass, enough[0].params)), first)
-        luck = hyperopt.luck_check(done, periods, best_run.equity)
+        luck = hyperopt.luck_check(done, periods, best_run.equity, trials_ledger.recorded(ws, cls.__name__))
     key = key_for(ws, a, f"hyperopt_{cls.__name__}_{len(pairs)}pairs_{timeframe}")
     path = ws.result_path(key, "json")
     out = {"strategy": cls.__name__, "exchange": exchange, "pairs": pairs, "timeframe": timeframe, "spaces": spaces, "loss": a.hyperopt_loss,
@@ -613,7 +630,8 @@ def compare(a, ws):
     graphs = [*charts.curves(curves, f"{symbol}: equity"),
               charts.bars("Sharpe ratio", [r["strategy"] for r in rows], {"Sharpe": [r["sharpe"] for r in rows]})]
     out = {"symbol": symbol, "results": rows, "plot": charts.picture(ws, key, graphs)}
-    text = f"**{symbol}**\n\n" + report.table(report.METRIC_HEADERS, [report.metric_row(r["strategy"], r, r["trades"]) for r in rows])
+    out["demo_data"] = bool(report.demo_names(symbol))
+    text = report.demo_banner(symbol) + f"**{symbol}**\n\n" + report.table(report.METRIC_HEADERS, [report.metric_row(r["strategy"], r, r["trades"]) for r in rows])
     out["report"] = report.save(ws, key, out, text, graphs)
     return out, text, 0
 
@@ -623,13 +641,15 @@ def run_optimize(a, ws):
     symbol, label, prices = market_data(ws, a, cls)
     out = optimize.optimize(cls, prices, ws.config, a.metric, a.top)
     out["symbol"] = symbol
+    trials_ledger.record(ws, cls.__name__, {trials_ledger.key_of(p, where=symbol): sharpe for p, sharpe in out.pop("tried")}, "optimize")
     chart = out.pop("parameter_map")
     graphs = [chart] if chart else None
     if graphs:
         charts.picture(ws, key_for(ws, a, f"optimize_{cls.__name__}_{symbol}"), graphs)
     rows = [(r["params"], f"{r['sharpe']:.2f}", report.percent(r["cagr"]), f"{r['out_of_sample']['sharpe']:.2f}", report.percent(r["out_of_sample"]["cagr"])) for r in out["top"]]
     shown = f" (showing {len(out['top'])}; --top for more)" if len(out["top"]) < out["combinations"] else ""
-    text = (f"**{cls.__name__} on {label}**: {out['combinations']} combinations ranked by {a.metric} before {out['split']}{shown}; "
+    out["demo_data"] = bool(report.demo_names(a.symbols or [symbol]))
+    text = (report.demo_banner(a.symbols or [symbol]) + f"**{cls.__name__} on {label}**: {out['combinations']} combinations ranked by {a.metric} before {out['split']}{shown}; "
             "the right columns were not used to choose.\n\n"
             + report.table(["Parameters", "Sharpe (chosen on)", "Per year", "Sharpe (unseen)", "Per year (unseen)"], rows))
     out["report"] = report.save(ws, key_for(ws, a, f"optimize_{cls.__name__}_{symbol}"), out, text, graphs)
@@ -646,7 +666,8 @@ def run_walk_forward(a, ws):
     graphs.append(charts.bars("Return of each unseen window", [w["from"] for w in out["windows"]],
                               {"Return": [w["test_return"] for w in out["windows"]]}, percent=True))
     out["plot"] = charts.picture(ws, key, graphs)
-    text = (f"**{cls.__name__} on {label}**, parameters re-chosen on {a.train} bars, traded on the next {a.test}\n\n"
+    out["demo_data"] = bool(report.demo_names(a.symbols or [symbol]))
+    text = (report.demo_banner(a.symbols or [symbol]) + f"**{cls.__name__} on {label}**, parameters re-chosen on {a.train} bars, traded on the next {a.test}\n\n"
             + report.table(["From", "To", "Parameters", "Sharpe when chosen", "Return afterwards"],
                            [(w["from"], w["to"], w["params"], f"{w['train_sharpe']:.2f}", report.percent(w["test_return"])) for w in out["windows"]])
             + (f"\n\nThe last {out['unused_bars']} bars (from {out['unused_from']}) are left out: they do not fill a window of {a.test}."
@@ -656,27 +677,144 @@ def run_walk_forward(a, ws):
     return out, text, 0
 
 
+def checks_table(checks, mark, explain=False):
+    """The table of the checks; `--explain` adds the question each one asks."""
+    if not explain:
+        return report.table(["Check", "Result", "What was found"], [(c["check"], mark[c["status"]], c["summary"]) for c in checks])
+    return report.table(["Check", "What it asks", "Result", "What was found"], [(c["check"], validate.STEPS.get(c["check"], ""), mark[c["status"]], c["summary"]) for c in checks])
+
+
+def run_start(a):
+    """`backproof start`: five minutes, offline, on the demo data: a backtest, a quick validation, what the verdict means, and what to do next."""
+    from pathlib import Path
+    from backproof import cli
+    from backproof.workspace import Workspace
+    root = Path(a.path)
+    made = [] if (root / "backproof.json").is_file() else create(root)
+    ws = Workspace(root)
+    parser = cli.build_parser()
+    parts, results = [], {}
+    for title, argv in (("1. A backtest of the example strategy SmaCross", ["backtest", "-s", "SmaCross"]),
+                        ("2. Trying to break it (a quick run: fewer random draws)", ["validate", "-s", "SmaCross", "--quick"])):
+        args = parser.parse_args(["--dir", str(root), *argv])
+        args.from_start = True
+        out, text, _ = args.func(args, ws)
+        parts.append(f"## {title}\n\n{text}")
+        results[argv[0]] = out
+    words = f"cd {root}" if str(root) != "." else "(you are in it)"
+    nxt = ("## What now\n\n"
+           "- Read what the verdict means: `backproof explain random_timing`, `backproof glossary`, docs/lire-un-verdict.md.\n"
+           "- Make a strategy of your own, without code: `backproof build-strategy MyDip --preset rsi_dip`, then `backproof backtest -s MyDip` and `backproof validate -s MyDip`.\n"
+           "- See where a result is fragile: `backproof stress -s SmaCross`.\n"
+           "- Use real prices (network): `backproof download-data BTC/USDT --start 2019-01-01`, then `backproof validate -s SmaCross --symbol BTCUSDT`.\n"
+           f"- Everything is in `{root}` ({words}); `backproof doctor` says what is installed and missing. Nothing here placed an order, and nothing ever does unless you start `trade` yourself.")
+    return {"directory": str(root), "created": made, **results}, "\n\n".join(parts) + "\n\n" + nxt, 0
+
+
+def run_explain(a):
+    """`backproof explain random_timing`, `backproof explain sharpe`: one entry; without a word, the list."""
+    from backproof import glossary
+    if not a.word:
+        return run_glossary(a)
+    found = glossary.explain(" ".join(a.word))
+    return {"entries": found}, "\n\n".join(found.values()), 0
+
+
+def run_glossary(a):
+    from backproof import glossary
+    found = glossary.entries()
+    return {"entries": found}, "\n".join(f"- **{term}**: {text}" for term, text in found.items()) + "\n\n`backproof explain WORD` shows one entry.", 0
+
+
+def finish_validation(ws, key, out, text, graphs, quiet=False):
+    """Saves the report and ends the text with where it is; a rejection (exit code 1) is said on stderr to be a result, not a crash."""
+    path = ws.result_path(key, "md")
+    try:
+        shown = os.path.relpath(path) if not os.path.relpath(path).startswith("..") else str(path)
+    except ValueError:  # another drive (Windows): the full path
+        shown = str(path)
+    text += (f"\n\nReport written to {shown} (with a .json and a .png beside it); print it again with `backproof show-report {path.stem}`.")
+    out["report"] = report.save(ws, key, out, text, graphs)
+    if out["failed"] and not quiet:
+        print("note: exit code 1 means the verdict is REJECTED, a normal result and not a crash; the failed checks are named above.", file=sys.stderr)
+    return out, text, 1 if out["failed"] else 0
+
+
+def progress_to_stderr():
+    """One line per check on stderr, so that a validation that takes a minute is not silent (stdout stays the result)."""
+    started = time.monotonic()
+
+    def say(number, total, name, what):
+        print(f"[{number}/{total}] {name}: {what} ({time.monotonic() - started:.0f} s)", file=sys.stderr, flush=True)
+    return say
+
+
+def looking_settings(ws, params):
+    """What makes two validations the same look: the parameters, and the settings that change the figures."""
+    drawn = ("random_runs", "perturbations")  # how many draws: a quick run is not a different look
+    return {"params": params, "validate": {k: v for k, v in ws.config["validate"].items() if k not in drawn}, "fee": ws.config["fee"], "slippage": ws.config["slippage"], "seed": ws.config["seed"],
+            "model": ws.config["slippage_model"]}
+
+
+def looks_note(name, looks):
+    """A warning from the second validation of a strategy on the same data on: the part after the split is no longer unseen."""
+    if looks["distinct"] < 2:
+        return ""
+    return (f"\n\n**{name} has been validated {looks['distinct']} times on this data with different settings ({looks['runs']} runs since {looks['first']})**: the part after the split "
+            "date is no longer unseen, since each change was made after seeing it. Read `out_of_sample` and `positive_after_split` with that in mind; `backproof trials -s " + name + "` shows the journal.")
+
+
+def run_trials(a, ws):
+    """`backproof trials -s NAME`: the combinations tried and the times the later data was looked at, for a strategy."""
+    if a.strategy is None:
+        raise UsageError("which strategy? `backproof trials -s NAME`")
+    strategy.get(ws, a.strategy)  # an unknown name is said to be unknown (with the available ones), not shown as an empty journal
+    found = trials_ledger.journal(ws, a.strategy)
+    rows = [(k, v["distinct"], v["runs"], v["first"], v["last"]) for k, v in found["looks"].items()]
+    text = (f"**{a.strategy}**: {found['trials']} combinations tried by " + (", ".join(f"{n} run(s) of {s}" for s, n in found["sources"].items()) or "no search")
+            + " (they raise the bar of the deflated Sharpe ratio).\n\n"
+            + (report.table(["Data (fingerprint)", "Different settings validated", "Runs", "First", "Last"], rows) if rows else "Not validated yet.")
+            + "\n\nEach validation with different settings on the same data uses up a little of the part after the split date. Delete the strategy's entry in results/trials.json to start counting again.")
+    return found, text, 0
+
+
+def figures_block(figures):
+    """What the length of the history allows to say (interval of the Sharpe ratio, alpha and beta), under the gates; empty when there is nothing."""
+    text = validate.figures_text(figures or {})
+    return f"\n\n**What the history allows**\n\n{text}" if text else ""
+
+
+def gates_text(gates, mark):
+    """The plain gates, below the verdict: they do not change it."""
+    return ("\n\n**Gates** (a plain reading of the same run; they do not change the verdict)\n\n"
+            + report.table(["Gate", "Result", "Rule", "What was found"], [(g["gate"], mark[g["status"]], g["rule"], g["found"]) for g in gates]))
+
+
 def pairs_validate(a, ws, cls, params):
     cls = hyperopt.with_exits(cls, {**strategy.stored_exits(ws, cls), **overrides(a.set)})
     instance(cls, params)
     exchange, pairs, timeframe, frames, first, last, probe, rules = load_pairs(a, ws, cls, params)
-    out, base = pairs_checks.validate(cls, params, frames, rules, first, ws.config)
+    out, base = pairs_checks.validate(cls, params, frames, rules, first, ws.config, trials_ledger.recorded(ws, cls.__name__), progress_to_stderr())
     out["symbol"] = f"{len(pairs)}pairs_{timeframe}"
+    out["looks"] = trials_ledger.look(ws, cls.__name__, trials_ledger.fingerprint(frames), looking_settings(ws, params))
     graphs = validation_charts(cls.__name__, out["checks"], base.equity)
     mark = {"pass": "PASS", "fail": "FAIL", "warn": "WARN", "skipped": "SKIP", "n/a": "N/A"}
     text = (f"**Validation of {cls.__name__} on {len(pairs)} pairs** ({', '.join(pairs)}), {timeframe} bars, {out['start']} to {out['end']}, "
             f"{rules.max_open} open trades at most, parameters {out['params'] or 'none'}\n\n"
             + report.table(["Check", "Result", "What was found"], [(c["check"], mark[c["status"]], c["summary"]) for c in out["checks"]])
             + f"\n\n**Verdict: {out['verdict'].upper()}**" + (f" (failed: {', '.join(out['failed'])})" if out["failed"] else "")
-            + ("" if out["failed"] else "\n\nNot being rejected does not show that the strategy will make money.")
+            + f"\n\n{out['summary']}"
+            + gates_text(out["gates"], mark) + figures_block(out.get("figures")) + looks_note(cls.__name__, out["looks"])
             + "\n\nEach pair's strategy saw only its own bars; the checks apply to the whole account.")
     key = key_for(ws, a, f"validate_{cls.__name__}_{out['symbol']}")
     charts.picture(ws, key, graphs)
-    out["report"] = report.save(ws, key, out, text, graphs)
-    return out, text, 1 if out["failed"] else 0
+    return finish_validation(ws, key, out, text, graphs, getattr(a, "from_start", False))
 
 
 def run_validate(a, ws):
+    if getattr(a, "quick", False):  # fewer random draws: a first look, never a basis for a decision
+        ws.config["validate"] = {**ws.config["validate"], "random_runs": min(ws.config["validate"]["random_runs"], 60),
+                                 "perturbations": min(ws.config["validate"]["perturbations"], 30)}
     cls = strategy.get(ws, a.strategy)
     params = parameters(cls, a.param)
     instance(cls, params)
@@ -684,25 +822,31 @@ def run_validate(a, ws):
         return pairs_validate(a, ws, cls, params)
     if a.symbols or cls.multi:
         frames = frames_of(ws, a, cls)
-        out = multi.validate(cls, frames, ws.config, params)
+        out = multi.validate(cls, frames, ws.config, params, trials_ledger.recorded(ws, cls.__name__), progress_to_stderr())
         symbol = "_".join(a.symbols)[:60]
         equity = multi.run(frames, cls(**params), **validate.costs(ws.config)).equity
     else:
         symbol, prices = prices_of(ws, a)
         detail = detail_of(ws, a, prices)
-        out = validate.validate(cls, prices, ws.config, params, detail)
+        out = validate.validate(cls, prices, ws.config, params, detail, trials_ledger.recorded(ws, cls.__name__), progress_to_stderr())
         equity = engine.run(prices, cls(**params), detail=detail, **validate.costs(ws.config)).equity
     out["symbol"] = symbol
+    out["looks"] = trials_ledger.look(ws, cls.__name__, trials_ledger.fingerprint(frames if (a.symbols or cls.multi) else prices),
+                                      looking_settings(ws, params))
     graphs = validation_charts(cls.__name__, out["checks"], equity)
     mark = {"pass": "PASS", "fail": "FAIL", "warn": "WARN", "skipped": "SKIP", "n/a": "N/A"}
-    text = (f"**Validation of {cls.__name__} on {', '.join(a.symbols) if a.symbols else symbol}**, {out['start']} to {out['end']}, parameters {out['params'] or 'none'}\n\n"
-            + report.table(["Check", "Result", "What was found"], [(c["check"], mark[c["status"]], c["summary"]) for c in out["checks"]])
+    shown = a.symbols if a.symbols else [symbol]
+    out["demo_data"] = bool(report.demo_names(shown))
+    text = (report.demo_banner(shown) + f"**Validation of {cls.__name__} on {', '.join(a.symbols) if a.symbols else symbol}**, {out['start']} to {out['end']}, parameters {out['params'] or 'none'}\n\n"
+            + checks_table(out["checks"], mark, getattr(a, "explain", False))
             + f"\n\n**Verdict: {out['verdict'].upper()}**" + (f" (failed: {', '.join(out['failed'])})" if out["failed"] else "")
-            + ("" if out["failed"] else "\n\nNot being rejected does not show that the strategy will make money."))
+            + f"\n\n{out['summary']}"
+            + (f"\n\n**QUICK RUN**: fewer random draws ({ws.config['validate']['random_runs']} random timings, {ws.config['validate']['perturbations']} noisy histories): "
+               "a first look, not a basis for a decision. Run without --quick before relying on it." if getattr(a, "quick", False) else "")
+            + gates_text(out["gates"], mark) + figures_block(out.get("figures")) + looks_note(cls.__name__, out["looks"]))
     key = key_for(ws, a, f"validate_{cls.__name__}_{symbol}")
     charts.picture(ws, key, graphs)
-    out["report"] = report.save(ws, key, out, text, graphs)
-    return out, text, 1 if out["failed"] else 0
+    return finish_validation(ws, key, out, text, graphs, getattr(a, "from_start", False))
 
 
 def option_inputs(**values):
@@ -757,7 +901,8 @@ def run_stress(a, ws):
                                f"{out['round_trips']} closed"),
              ("nearby settings", f"{out['settings']['status'].upper()}: {out['settings']['summary']}"),
              ("order of trades", out["trade_order"]["summary"]), ("market regimes", out["regimes"]["summary"])]
-    text = (f"**Stress report: {cls.__name__} on {symbol}**, {out['start']} to {out['end']}, parameters {out['params'] or 'none'}\n\n"
+    out["demo_data"] = bool(report.demo_names(symbol))
+    text = (report.demo_banner(symbol) + f"**Stress report: {cls.__name__} on {symbol}**, {out['start']} to {out['end']}, parameters {out['params'] or 'none'}\n\n"
             + report.table(report.METRIC_HEADERS, [report.metric_row(cls.__name__, out["metrics"]),
                                                    report.metric_row("Buy and hold", out["buy_and_hold"])])
             + "\n\n" + report.table(["Question", "What was found"], parts)
@@ -1034,7 +1179,8 @@ def run_overfit(a, ws):
     year = np.sqrt(validate.periods_of(optimize.clock(prices), ws.config))
     found = {**found, "chosen_sharpe_seen": found["chosen_sharpe_seen"] * year, "chosen_sharpe_unseen": found["chosen_sharpe_unseen"] * year}
     out = {"strategy": cls.__name__, "symbol": symbol, "variants": len(used), **found}
-    text = (f"**{cls.__name__} on {label}**: {len(used)} variants, {a.blocks} blocks, {found['splits']} splits\n\n"
+    out["demo_data"] = bool(report.demo_names(a.symbols or [symbol]))
+    text = (report.demo_banner(a.symbols or [symbol]) + f"**{cls.__name__} on {label}**: {len(used)} variants, {a.blocks} blocks, {found['splits']} splits\n\n"
             + report.table(["Probability of overfitting", "Sharpe of the chosen variant, seen", "Same, unseen", "Splits where it then loses"],
                            [(f"{found['pbo']:.0%}", f"{found['chosen_sharpe_seen']:.2f}", f"{found['chosen_sharpe_unseen']:.2f}",
                              f"{found['share_unseen_loss']:.0%}")])
@@ -1101,6 +1247,7 @@ def run_garch(a, ws):
 
 def run_paper(a, ws):
     """Paper trading: run a strategy forward on real candles, sending no order anywhere (docs/live-trading.md)."""
+    trades.refuse_slippage_model(ws.config)
     import time
     cls = strategy.get(ws, a.strategy)
     params = parameters(cls, a.param)
@@ -1154,6 +1301,7 @@ def run_paper(a, ws):
 
 def run_trade(a, ws):
     """Live trading on Binance spot: the sandbox unless --live; see docs/live-trading.md."""
+    trades.refuse_slippage_model(ws.config)
     import time
     from backproof import __version__, live, notify, trade, venues
     if (a.exchange or "binance") != "binance":
@@ -1526,7 +1674,9 @@ def run_build_strategy(a):
         except (EOFError, OSError):
             raise UsageError("no terminal to answer the questions: run it in a terminal window, or pass --preset") from None
     cls = rules.load_file(path)
-    return {"file": str(path), "name": cls.__name__}, f"Saved {path.name}: {rules.describe(cls.rules)}\nTry it: backproof form backtest -s {cls.__name__} --pairs BTC/USDT", 0
+    return {"file": str(path), "name": cls.__name__}, (f"Saved {path.name}: {rules.describe(cls.rules)}\n"
+                                                                    f"Try it on the demo data (works offline): backproof backtest -s {cls.__name__}\n"
+                                                                    f"With real prices (backproof download-data BTC/USDT first): backproof form backtest -s {cls.__name__} --pairs BTC/USDT"), 0
 
 
 def _more_rows(m):
@@ -1664,7 +1814,11 @@ def run_signal_test(a, ws):
     (so a rising market does not count), and how often random bars would do as well (a permutation test). It works on the decisions of the strategy: no stops, fees or slots."""
     cls = strategy.get(ws, a.strategy)
     params = parameters(cls, a.param)
-    exchange, pairs, timeframe, frames, first, last, probe, rules_ = load_pairs(a, ws, cls, params)
+    if not a.pairs and not ws.config["exchange"]["pair_whitelist"] and not cls.multi:  # nothing named: the one market of the settings, as every other command does
+        symbol, prices = prices_of(ws, a)
+        pairs, frames, timeframe = [symbol], {symbol: prices}, ws.config["timeframe"]
+    else:
+        exchange, pairs, timeframe, frames, first, last, probe, rules_ = load_pairs(a, ws, cls, params)
     horizon = a.horizon
     rng = np.random.default_rng(ws.config["seed"])
     rows, entry_returns, all_returns = [], [], []
@@ -1689,9 +1843,10 @@ def run_signal_test(a, ws):
     draws = rng.choice(pool, size=(a.runs, len(got)), replace=True).mean(axis=1) - pool.mean()
     p_value = float((np.sum(draws >= excess) + 1) / (a.runs + 1))
     verdict = "the signals show some information" if p_value < 0.05 and excess > 0 else "no information shown: random bars do as well"
-    text = (f"**Signal test of {cls.__name__}**, {', '.join(pairs)}, {timeframe} bars, horizon {horizon} bars\n\n"
+    text = (report.demo_banner(pairs) + f"**Signal test of {cls.__name__}**, {', '.join(pairs)}, {timeframe} bars, horizon {horizon} bars\n\n"
             + report.table(["Pair", "Signals", f"Mean over {horizon} bars after a signal", "Mean of all bars"],
                            [(r["pair"], r["signals"], "—" if r["mean_after_signal"] is None else f"{r['mean_after_signal']:+.3%}", "—" if r["mean_of_all_bars"] is None else f"{r['mean_of_all_bars']:+.3%}") for r in rows])
             + f"\n\n{len(got)} signals; their average is {excess:+.3%} above the average bar; random bars do that well in {p_value:.1%} of {a.runs} draws. **{verdict.capitalize()}.**"
             + "\n\nThis looks at the signals only: it says nothing about costs, stops or how many trades fit. Entries of different pairs can be close in time, which makes the p-value a little optimistic.")
-    return {"signals": int(len(got)), "excess_return": excess, "p_value": p_value, "horizon": horizon, "verdict": verdict, "rows": rows}, text, 0
+    return {"signals": int(len(got)), "excess_return": excess, "p_value": p_value, "horizon": horizon, "verdict": verdict, "rows": rows,
+            "demo_data": bool(report.demo_names(pairs))}, text, 0

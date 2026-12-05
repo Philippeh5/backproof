@@ -15,6 +15,9 @@ DEFAULTS = {
     "cash": 10000.0,
     "fee": 0.001,
     "slippage": 0.0005,
+    "slippage_model": False,
+    "slippage_impact": 1.0,
+    "slippage_window": 20,
     "periods_per_year": "auto",
     "exchange": {"name": "binance", "pair_whitelist": [], "pair_blacklist": []},
     "pairlists": None,
@@ -24,7 +27,8 @@ DEFAULTS = {
     "stake_amount": "unlimited",
     "seed": 0,
     "validate": {"split": 0.7, "random_runs": 300, "perturbations": 200, "noise": 0.25, "cut_points": 8,
-                 "max_p_value": 0.05, "blocks": 12, "max_overfit_probability": 0.5, "max_unseen_loss": 0.2, "min_positive_perturbations": 0.8, "min_deflated_sharpe": 0.95},
+                 "max_p_value": 0.05, "blocks": 12, "max_overfit_probability": 0.5, "max_unseen_loss": 0.2, "min_positive_perturbations": 0.8, "min_deflated_sharpe": 0.95,
+                 "min_trades": 50, "min_return_to_drawdown": 2.0, "min_track_record_years": 1.0},
 }
 
 
@@ -74,6 +78,9 @@ RULES = {
     "cash": _number(0, 1e15, "a positive amount", low_ok=False),
     "fee": _number(0, 0.02, "a fraction per trade from 0 to 0.02 (0.001 means 0.1%)"),
     "slippage": _number(0, 0.1, "a fraction per trade from 0 to 0.1 (0.0005 means 0.05%)"),
+    "slippage_model": (lambda v: isinstance(v, bool), "true or false (docs/backtesting.md: the slippage model)"),
+    "slippage_impact": _number(0, 10, "a number from 0 to 10"),
+    "slippage_window": _number(2, 1000, "a whole number from 2 to 1000", whole=True),
     "seed": _number(0, 2**32 - 1, "a whole number, 0 or more", whole=True),
     "validate.split": _number(0, 1, "a number between 0 and 1", low_ok=False, high_ok=False),
     "validate.random_runs": _number(20, 100_000, "a whole number from 20", whole=True),
@@ -86,6 +93,9 @@ RULES = {
     "validate.max_unseen_loss": _SHARE,
     "validate.min_positive_perturbations": _SHARE,
     "validate.min_deflated_sharpe": _SHARE,
+    "validate.min_trades": _number(1, 1_000_000, "a whole number from 1", whole=True),
+    "validate.min_return_to_drawdown": _number(0, 1000, "a number from 0 (2 means a return of at least twice the worst drawdown)"),
+    "validate.min_track_record_years": _number(0, 1000, "a number of years from 0"),
 }
 
 

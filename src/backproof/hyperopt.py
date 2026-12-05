@@ -237,11 +237,14 @@ def search(cls, frames, build, rules_of, periods, bar_minutes, spaces, epochs, l
     return done
 
 
-def luck_check(epochs, periods, best_equity):
-    """Probability that the best candidate beats what the best of that many unskilled ones would show (deflated Sharpe ratio)."""
+def luck_check(epochs, periods, best_equity, tried=None):
+    """Probability that the best candidate beats what the best of that many unskilled ones would show (deflated Sharpe ratio).
+
+    `tried`: every combination written down for this strategy (`trials.recorded`), earlier searches included, when it is more than these epochs."""
     sharpes = [e.sharpe / math.sqrt(periods) for e in epochs if e.sharpe is not None]
     returns = best_equity.pct_change().dropna().to_numpy()
     if len(sharpes) < 2 or len(returns) < 30 or returns.std() < 1e-12:
         return None
-    probability, bar = stats.deflated_sharpe(returns, sharpes)
-    return {"probability": probability, "luck_sharpe": float(bar * math.sqrt(periods)), "candidates": len(sharpes)}
+    count = max(len(sharpes), (tried or {}).get("count", 0))
+    probability, bar = stats.deflated_sharpe(returns, sharpes, count)
+    return {"probability": probability, "luck_sharpe": float(bar * math.sqrt(periods)), "candidates": count}

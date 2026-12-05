@@ -8,7 +8,7 @@ import sys
 from backproof import __version__, commands
 from backproof.workspace import UsageError, Workspace
 
-NEEDS_NO_WORKSPACE = {"init", "setup", "build-strategy", "doctor", "price", "iv", "skill", "list-exchanges", "list-hyperoptloss", "tree"}
+NEEDS_NO_WORKSPACE = {"init", "start", "explain", "glossary", "setup", "build-strategy", "doctor", "price", "iv", "skill", "list-exchanges", "list-hyperoptloss", "tree"}
 
 
 def positive(text):
@@ -31,8 +31,33 @@ def host(text):
     return text
 
 
+GROUPS = (("Start here", ("start", "init", "doctor", "setup", "explain", "glossary")),
+          ("Try an idea", ("build-strategy", "new-strategy", "list-strategies", "backtest", "form", "compare", "validate", "stress", "signal-test", "optimize", "walk-forward",
+                           "hyperopt", "overfit", "recursive-analysis", "list-reports", "show-report")),
+          ("Data", ("download-data", "list-data", "list-exchanges", "list-markets", "list-pairs", "list-timeframes", "new-config", "show-config", "convert-data")),
+          ("Run it forward, then (maybe) for real", ("paper", "trade", "show-trades", "web")))
+
+
 class Parser(argparse.ArgumentParser):
     as_json = False  # set before parsing, so that a bad command line also answers in JSON
+    full_help = False  # `--help-all`: the plain list of every command
+
+    def format_help(self):
+        """The top-level `--help` is grouped (six commands are enough to begin); `--help-all` and every command's own `--help` stay complete."""
+        if self.full_help or self.prog != "backproof":
+            return super().format_help()
+        commands_ = {}
+        for action in self._subparsers._group_actions:
+            commands_.update({c.dest: c.help or "" for c in action._choices_actions})
+        placed = {name for _, names in GROUPS for name in names}
+        groups = [*GROUPS, ("Quantitative tools and the rest", tuple(n for n in commands_ if n not in placed))]
+        lines = [f"usage: backproof [-h] [--help-all] [--json] [--dir DIR] [--version] COMMAND ...", "", self.description or "", ""]
+        for title, names in groups:
+            shown = [n for n in names if n in commands_]
+            if shown:
+                lines += [f"{title}:"] + [f"  {n:<20}{commands_[n]}" for n in shown] + [""]
+        lines += ["New here? `backproof start` runs a five-minute tour offline. `backproof COMMAND --help` for one command, `backproof --help-all` for the plain list."]
+        return "\n".join(lines) + "\n"
 
     def error(self, message):
         if Parser.as_json:
@@ -67,7 +92,9 @@ def build_parser():
         p.add_argument("--end", help="last date, YYYY-MM-DD")
 
     def strategy(p, params=True):
-        p.add_argument("-s", "--strategy", required=True)
+        p.add_argument("-s", "--strategy", default=None, help="the strategy to run (`backproof list-strategies`; asked for by name if you forget)")
+        p.add_argument("--slippage-model", action="store_true", default=argparse.SUPPRESS,
+                       help="charge extra slippage that grows with recent volatility and order size (a rule of thumb, not an order book: docs/backtesting.md)")
         if params:
             p.add_argument("--param", action="append", metavar="NAME=VALUE", help="override a parameter (repeatable)")
         market(p)
@@ -75,7 +102,7 @@ def build_parser():
     add("init", commands.init, "create a user directory with demo data and examples").add_argument("path", nargs="?", default="backproof_data")
     add("show-config", commands.show_config, "show the settings in use")
     add("new-strategy", commands.new_strategy, "write a strategy template").add_argument("name")
-    add("list-strategies", commands.list_strategies, "strategies found in the user directory")
+    add("list-strategies", commands.list_strategies, "strategies found in the user directory").add_argument("--long", action="store_true", help="also show each strategy's parameters")
     add("list-data", commands.list_data, "price files available")
     add("list-exchanges", commands.list_exchanges, "exchanges that can be downloaded from")
     for name, func, text in (("list-markets", commands.list_markets, "markets of an exchange"), ("list-pairs", commands.list_pairs, "pairs of an exchange")):
@@ -136,6 +163,8 @@ def build_parser():
     market(p)
     p = detail(add("validate", commands.run_validate, "try to break a backtest: look-ahead, costs, luck, overfitting"))
     strategy(p)
+    p.add_argument("--quick", action="store_true", help="fewer random draws for a first look (never a basis for a decision)")
+    p.add_argument("--explain", action="store_true", help="add the question each check asks to the table (`backproof glossary` for the words)")
     several(p)
     g = p.add_argument_group("several pairs with a limit of open trades (any of these options validates the multi-pair backtest; docs/backtesting.md)")
     g.add_argument("--pairs", nargs="+", help="pairs to trade (default: the whitelist of backproof.json)")
@@ -366,12 +395,21 @@ def build_parser():
     p.add_argument("--allow-host", action="append", type=host, metavar="NAME[:PORT]",
                    help="also answer to this Host name, for a private authenticating proxy; there is no password (see the README)")
     p.add_argument("--allow-keys", action="store_true", help="let the page save exchange keys into .env (write only: it never shows them back); only on your own machine")
+    add("start", commands.run_start, "five minutes, offline, on the demo data: a backtest, a quick validation, and what to do next").add_argument("path", nargs="?", default="my_research")
+    strategy(add("trials", commands.run_trials, "the combinations tried and the times the later data was looked at, for a strategy"), params=False)
+    p = add("explain", commands.run_explain, "what a word or a check means: `explain random_timing`, `explain sharpe`")
+    p.add_argument("word", nargs="*")
+    add("glossary", commands.run_glossary, "the words of the output, one line each")
     add("skill", skill, "print instructions for AI agents (SKILL.md)")
     return ap
 
 
 def main(argv=None):
     Parser.as_json = "--json" in (sys.argv[1:] if argv is None else argv)
+    raw = sys.argv[1:] if argv is None else list(argv)
+    if "--help-all" in raw:  # the plain list of every command
+        Parser.full_help = True
+        argv = [x for x in raw if x != "--help-all"] + ["--help"]
     try:
         a = build_parser().parse_args(argv)
     except UsageError as e:
@@ -382,7 +420,10 @@ def main(argv=None):
         if a.command in NEEDS_NO_WORKSPACE:
             data, text, code = a.func(a)
         else:
-            data, text, code = a.func(a, Workspace(directory))
+            ws = Workspace(directory)
+            if getattr(a, "slippage_model", False):
+                ws.config["slippage_model"] = True
+            data, text, code = a.func(a, ws)
     except UsageError as e:
         return fail(str(e), 2, as_json)
     except KeyboardInterrupt:

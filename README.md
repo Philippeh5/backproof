@@ -7,33 +7,32 @@
 Most backtests look good. `backproof validate` looks for the usual reasons why: a peek at future data, costs, luck, a parameter
 search that fitted the past. It is a research tool: it uses public data, needs no account or key, and places no order unless you run `trade` yourself with your own keys (see below).
 
-## Quick start
+## Quick start (5 minutes, offline)
 
 ```bash
-pip install git+https://github.com/Philippeh5/backproof     # Python 3.10 or later
-backproof init my_research && cd my_research                # demo data and example strategies
+pipx install git+https://github.com/Philippeh5/backproof     # Python 3.10 or later; or: python -m venv .venv && .venv/bin/pip install git+https://github.com/Philippeh5/backproof
+backproof start                                              # a backtest, a quick validation, what the verdict means, what to do next (about 15 seconds)
 ```
 
-**In your browser, no code.**
+`start` creates `my_research/` with demo data (invented, not a market) and example strategies, backtests `SmaCross`, tries to break the
+result and prints the verdict in plain words. Expect a **REJECTED** verdict on the demo: that is a normal result and the tool doing its job.
+A recent Ubuntu or Debian refuses a bare `pip install` outside a virtual environment: that is why `pipx` or `venv`.
 
-```bash
-backproof web          # then open the address it prints
-```
+**Which command when?**
 
-The page walks you through it: your settings and candles (*Start*), a strategy made of indicators and conditions without writing code (*Build a strategy*), then a step-by-step *Run* that backtests,
-validates or searches settings, and shows the exact command it ran. A short *Guide* explains the words. The page never starts a trade.
+| I want to... | Command |
+|---|---|
+| see that everything works | `backproof doctor` |
+| try an idea without code | `backproof build-strategy MyDip --preset rsi_dip` (or questions: no name, no `--preset`) |
+| run it on past prices | `backproof backtest -s MyDip` |
+| know whether to believe the result | `backproof validate -s MyDip` (about a minute; `--quick` for a first look) |
+| see where it breaks | `backproof stress -s MyDip` |
+| understand a word of the output | `backproof explain sharpe`, `backproof glossary`, [docs/lire-un-verdict.md](docs/lire-un-verdict.md) |
+| use real prices | `backproof download-data BTC/USDT ETH/USDT --start 2019-01-01`, then `--symbol BTCUSDT` |
+| the same in a browser | `backproof web` (*Start*, *Build a strategy*, *Run*, *Guide*; it never starts a trade) |
+| be asked the questions | `backproof setup`, `backproof form backtest` |
 
-**In a terminal.**
-
-```bash
-backproof setup                      # questions: exchange, pairs, bar length, stake; keys go to .env; offers the data and a first strategy
-backproof build-strategy             # a strategy without code, from questions or an example (--preset rsi_dip)
-backproof form backtest              # the backtest, asking only what you did not say
-backproof validate -s SmaCross       # the important one
-backproof doctor                     # what is installed, set and missing, with the fix
-```
-
-Everything above works offline with the demo data (`DEMO_A`, `DEMO_B`, a made-up option chain): it is generated on your machine and is not market data. For real prices:
+Everything above works offline with the demo data (`DEMO_A`, `DEMO_B`, a made-up option chain): it is generated on your machine, is announced as demonstration data in every output, and is not market data. For real prices:
 
 ```bash
 backproof download-data BTCUSDT ETHUSDT --start 2019-01-01   # Binance public data, no account
@@ -48,7 +47,9 @@ backproof download-options && backproof surface --file deribit_btc_options.csv
 | [docs/getting-started.md](docs/getting-started.md) | From nothing to a checked result in half an hour |
 | [docs/no-code.md](docs/no-code.md) | Strategies without code: indicators, conditions, the rules file, examples |
 | [docs/backtesting.md](docs/backtesting.md) | Backtests on several pairs: exits, fills, protections, slots |
-| [docs/validation.md](docs/validation.md) | The eight checks and how to read the verdict |
+| [docs/lire-un-verdict.md](docs/lire-un-verdict.md) | A `validate` output line by line, and the words (Sharpe, drawdown, out of sample, deflated Sharpe, gates...) |
+| [docs/validation.md](docs/validation.md) | The eight checks, the five gates, the trial count, the optional slippage model, how to read the verdict |
+| [docs/essais-notes-trading.md](docs/essais-notes-trading.md) | Two ideas from trading notes (volatility targeting, an ML filter) run honestly, with their negative results |
 | [docs/hyperopt.md](docs/hyperopt.md) | Searching settings honestly: spaces, losses, data kept out |
 | [docs/data.md](docs/data.md) | Downloading candles, formats, keys in `.env` |
 | [docs/forms.md](docs/forms.md) | One form for backtest, validate, hyperopt, trade and ai |
@@ -70,7 +71,7 @@ backproof download-options && backproof surface --file deribit_btc_options.csv
 | `deflated_sharpe` | How much is left after counting the variants tried? | the best of that many unskilled variants could look as good |
 | `overfitting` | Does the best variant stay good on data that did not pick it? | it usually ranks in the lower half there and often loses money |
 
-The exit code is `1` when any check fails, so it can gate a pipeline. Details and limits: [docs/validation.md](docs/validation.md).
+The exit code is `1` when any check fails, so it can gate a pipeline. Under the verdict, five plain gates (at least 50 trades, ahead of buying and holding after costs, positive after the split, return at least twice the worst drawdown, enough years of history) each get their own pass or fail; they do not change the verdict. Below them, the interval of the Sharpe ratio, the years needed to tell it from 0, and alpha and beta against the asset. `optimize` and `hyperopt` count the combinations they try, and `validate` deflates the Sharpe ratio by that count. Details and limits: [docs/validation.md](docs/validation.md).
 
 A strategy that reads tomorrow's price is shipped as an example. On the demo data:
 
@@ -337,7 +338,7 @@ plus a few quantitative tools. It shares no code with Freqtrade.
   the real count for session data). A user directory created before 0.5 contains `"periods_per_year": 365`: set it to `"auto"`.
 - Strategies on several markets have no stops, and `compare` and `ml` take one market at a time.
 - Short positions pay no borrowing or funding cost.
-- Constant fee and slippage, no market impact.
+- Constant fee and slippage by default; `--slippage-model` adds a rule-of-thumb impact that depends on volatility and order size (not an order book: docs/validation.md).
 - Data you download comes from the providers' public interfaces and is subject to their terms.
 
 ## Roadmap

@@ -8,13 +8,14 @@ import pandas as pd
 from backproof import charts, engine
 from backproof.quant import regimes
 from backproof.strategy import Strategy
-from backproof.validate import build, costs, periods_of, split_point
+from backproof.validate import build, costs, gate_beats_hold, gate_return_drawdown, gate_trades, periods_of, split_point
 from backproof.workspace import UsageError
 
 STEPS = (0.8, 0.9, 1.1, 1.2)
 SHUFFLES = 2000
 MIN_TRADES = 20
 MIN_BARS = 30
+MIN_TRADES_RULE = 50
 MAP_CELLS = 400
 
 
@@ -133,11 +134,13 @@ def by_regime(prices, equity, config, periods):
 
 def rules_of_thumb(stats, mine, market):
     """Common minimum requirements. Meeting them proves little; missing one deserves an explanation."""
+    enough, _ = gate_trades(stats["round_trips"], MIN_TRADES_RULE)  # the same two rules as the gates of `validate`
+    ahead, _ = gate_beats_hold(mine["return"], market["return"])
     return [
-        {"rule": "at least 50 closed trades", "met": stats["round_trips"] >= 50, "found": str(stats["round_trips"])},
-        {"rule": "beats buying and holding", "met": mine["return"] > market["return"],
+        {"rule": "at least 50 closed trades", "met": enough, "found": str(stats["round_trips"])},
+        {"rule": "beats buying and holding", "met": ahead,
          "found": f"{mine['return']:+.0%} against {market['return']:+.0%}"},
-        {"rule": "return at least twice the worst drawdown", "met": mine["return"] > 0 and mine["return"] >= -2 * mine["max_drawdown"],
+        {"rule": "return at least twice the worst drawdown", "met": gate_return_drawdown(mine["return"], mine["max_drawdown"], 2.0)[0],
          "found": f"{mine['return']:+.0%} for a drawdown of {mine['max_drawdown']:.0%}"},
     ]
 

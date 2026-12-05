@@ -45,7 +45,7 @@ def optimize(cls, prices, config, metric="sharpe", top=10):
         later = run(prices, cls(**row["params"]), trade_from=cut, **costs(config))
         row["out_of_sample"] = engine.metrics(later.equity, periods_of(clock(prices), config))
     return {"strategy": cls.__name__, "split": str(cut.date()), "metric": metric, "combinations": len(rows), "top": rows[:top],
-            "parameter_map": parameter_map(cls, rows, metric)}
+            "parameter_map": parameter_map(cls, rows, metric), "tried": [(r["params"], r["sharpe"]) for r in rows]}
 
 
 def parameter_map(cls, rows, metric):

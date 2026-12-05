@@ -28,6 +28,22 @@ def metric_row(name, m, trades=None):
 METRIC_HEADERS = ["", "Total return", "Per year", "Sharpe", "Sortino", "Max drawdown", "Calmar", "Trades"]
 
 
+def demo_names(symbols):
+    """The demonstration files among the markets named: DEMO_A, DEMO_B... are invented by `backproof init`, not prices of anything."""
+    names = [symbols] if isinstance(symbols, str) else list(symbols)
+    return [n for n in names if n.upper().startswith("DEMO_")]
+
+
+def demo_banner(symbols):
+    """A notice for the top of an output when the data is the invented demonstration data; empty for real data."""
+    found = demo_names(symbols)
+    if not found:
+        return ""
+    return (f"> **DEMONSTRATION DATA: {', '.join(found)} {'is' if len(found) == 1 else 'are'} invented** (random walks generated on your machine), not "
+            "{}real market{}. Nothing below says anything about a real asset. For real prices: `backproof download-data BTC/USDT`.\n\n".format(
+                "a " if len(found) == 1 else "", "" if len(found) == 1 else "s"))
+
+
 def save(ws, name, data, text, graphs=None):
     """`graphs`: chart descriptions kept in the JSON file for the web page; they are not printed by the command line."""
     stored = {**data, "charts": graphs} if graphs and isinstance(data, dict) else data

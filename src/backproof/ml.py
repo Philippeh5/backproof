@@ -95,16 +95,23 @@ def make(name, seed=0):
     return Ridge() if name == "ridge" else Logistic() if name == "logistic" else Sklearn(name, seed)
 
 
-def walk_forward(prices, name, horizon=5, train=730, test=90, seed=0):
-    """Probability of a rise for every bar from the first test period on, and the training rows used each time."""
+def walk_forward(prices, name, horizon=5, train=730, test=90, seed=0, strict=True):
+    """Probability of a rise for every bar from the first test period on, and the training rows used each time.
+
+    `strict=False` is for a strategy that computes this inside `prepare`, where the validation checks hand it shorter histories: with too
+    little data it returns no probability (NaN) instead of raising, and a last test period cut short is still predicted."""
     if horizon < 1 or train < 100 or test < 5:
         raise UsageError("need horizon >= 1, train >= 100 and test >= 5")
     x, y = features(prices), labels(prices, horizon)
     usable = x.notna().all(axis=1).to_numpy()
     if not usable.any():
+        if not strict:
+            return pd.Series(np.nan, index=prices.index), None, []
         raise UsageError("no bar has all its features: check the data for constant prices")
     first = int(np.argmax(usable)) + train
-    if first + test > len(prices):
+    if not strict and first >= len(prices):  # a shorter history than the full one: the same models for the bars it has, none before the first test period
+        return pd.Series(np.nan, index=prices.index), None, []
+    if strict and first + test > len(prices):
         raise UsageError(f"not enough data: need more than {first + test} bars, got {len(prices)}")
     probability = pd.Series(np.nan, index=prices.index)
     folds = []

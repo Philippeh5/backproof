@@ -27,12 +27,20 @@ def exit_rules(strategy, stake, max_open, cash, fee, slippage, protect=False, st
                     tuple(protections.parse(getattr(strategy, "protections", None), step or pd.Timedelta(days=1))) if protect else ())
 
 
-def refuse_pairs_only(strategy):
-    """Attributes that only the multi-pair backtest applies must not be ignored by the engines that do not."""
-    named = [n for n in EXIT_ATTRIBUTES if getattr(strategy, n, None) not in (None, False, 0.0, {})]
+def refuse_pairs_only(strategy, single_market=False):
+    """Attributes that only the multi-pair backtest applies must not be ignored by the engines that do not.
+    The one-market engine applies the plain `stoploss` itself (`Strategy.stop_level`)."""
+    named = [n for n in (*EXIT_ATTRIBUTES, "use_custom_stoploss") if getattr(strategy, n, None) not in (None, False, 0.0, {}) and not (single_market and n == "stoploss")]
     if named:
         raise UsageError(f"{type(strategy).__name__} sets {', '.join(named)}, which only the multi-pair backtest applies: "
                          f"run `backproof backtest -s {type(strategy).__name__} --pairs A/B C/D` or remove them here")
+
+
+def refuse_slippage_model(config):
+    """The slippage model is applied by the single-market and several-market engines; this one would ignore it."""
+    if config.get("slippage_model"):
+        raise UsageError("the slippage model (slippage_model, --slippage-model) is not applied by the multi-pair backtest, hyperopt, paper and trade: "
+                         "set slippage_model to false for them, or use backtest, validate, stress, optimize or walk-forward on one market")
 
 
 def required_roi(roi, minutes):

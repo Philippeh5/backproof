@@ -2,6 +2,7 @@
 
 Loading a strategy file EXECUTES it. Only load files you wrote or have read.
 """
+import difflib
 import importlib.util
 import inspect
 import json
@@ -41,6 +42,13 @@ class Strategy:
             level = getattr(self, name)
             if level is not None and not (math.isfinite(level) and level >= 0):
                 raise ValueError(f"{name} is a fraction of the entry price such as 0.05, or None; got {level}")
+
+    def stop_level(self):
+        """The stop of the one-market engines, a positive fraction of the entry price: `stop_loss`, or the plain `stoploss` of a Freqtrade-style or
+        rules strategy (-0.08 is 8%). Trailing stops and ROI tables are applied by the multi-pair backtest only."""
+        if self.stop_loss:
+            return self.stop_loss
+        return -self.stoploss if self.stoploss else None
 
     def check_exit_attributes(self):
         sl = self.stoploss
@@ -183,11 +191,16 @@ def stored_exits(ws, cls):
 def get(ws, name):
     twice = {}
     found, errors = load_all(ws, twice)
+    if name is None:
+        raise UsageError(f"which strategy? add -s NAME. Available: {', '.join(found) or 'none'} (`backproof list-strategies` describes them; "
+                         "`backproof build-strategy` makes one)")
     if name in twice:
         raise UsageError(f"{name} is defined in {' and '.join(twice[name])}: rename one, so that it is clear which one runs")
     if name not in found:
         extra = "".join(f"\n  {file}: {why}" for file, why in errors.items())
-        raise UsageError(f"unknown strategy {name!r}. Available: {', '.join(found) or 'none'}{extra}")
+        close = difflib.get_close_matches(name, list(found), n=1, cutoff=0.6) or [n for n in found if n.lower() == name.lower()]
+        guess = f" Did you mean {close[0]}?" if close else ""
+        raise UsageError(f"unknown strategy {name!r}.{guess} Available: {', '.join(found) or 'none'}{extra}")
     return with_stored_parameters(ws, found[name])
 
 

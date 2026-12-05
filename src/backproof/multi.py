@@ -41,7 +41,7 @@ def align(frames):
     return {symbol: frame.loc[index] for symbol, frame in frames.items()}
 
 
-def run(frames, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=None):
+def run(frames, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=None, slippage_model=None):
     from backproof import trades as pairs_mode
     pairs_mode.refuse_pairs_only(strategy)
     if strategy.stop_loss or strategy.take_profit:
@@ -51,6 +51,10 @@ def run(frames, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
     strategy.prepare({s: f.copy() for s, f in frames.items()})
     values = np.stack([frames[s][list(FIELDS)].to_numpy() for s in symbols], axis=1)  # (bars, markets, fields)
     start = None if trade_from is None else pd.Timestamp(trade_from)
+    known = None
+    if slippage_model is not None:  # (bars, markets) of volatility and of usual candle value, each market from its own volume
+        columns = [slippage_model.known(frames[s]) for s in symbols]
+        known = (np.stack([c[0] for c in columns], axis=1), np.stack([c[1] for c in columns], axis=1))
     units, asked, pending = np.zeros(len(symbols)), np.zeros(len(symbols)), None
     equity, targets, trades, paid = [], [], 0, 0.0
     for i, date in enumerate(first.index):
@@ -58,7 +62,8 @@ def run(frames, strategy, cash=10_000.0, fee=0.001, slippage=0.0005, trade_from=
         if pending is not None:  # 1. fill the previous decision at today's open
             total = max(cash + units @ opening, 0.0)
             delta = pending * total / opening - units
-            price = opening * (1 + slippage * np.sign(delta))
+            slip = slippage if known is None else slippage + slippage_model.extra(known[0][i - 1], known[1][i - 1], delta * opening)
+            price = opening * (1 + slip * np.sign(delta))
             if np.all(pending >= 0):  # long only: sell first, then never spend more than the cash left
                 cash_after_sales = cash + np.sum(-np.minimum(delta, 0) * price * (1 - fee))
                 bill = np.sum(np.maximum(delta, 0) * price * (1 + fee))
@@ -105,10 +110,10 @@ class Replay(MultiStrategy):
         return dict(zip(self.symbols, next(self.rows)))
 
 
-def validate(cls, frames, config, params=None):
+def validate(cls, frames, config, params=None, recorded=None, progress=None):
     """The same battery as for one market, applied to a strategy on several."""
-    from backproof.validate import (build, check, clean_returns, combinations, costs, judge_deflated, judge_overfitting, judge_timing, periods_of,
-                                    split_point)
+    from backproof.validate import (build, check, clean_returns, combinations, costs, judge_deflated, judge_overfitting, judge_perturbation, judge_timing,
+                                    note, periods_of, resamples_of, split_point)
     params = {**cls.params, **(params or {})}
     first = frames[next(iter(frames))]
     n, periods, settings = len(first), periods_of(first, config), config["validate"]
@@ -136,14 +141,18 @@ def validate(cls, frames, config, params=None):
                                  f"changes when later data is {how}")
         return check("causality", "pass", "decisions never depended on later data")
 
+    note(progress, "causality")
     checks = [causality()]
     if checks[0]["status"] == "fail":
         checks += [check(name, "skipped", "figures are meaningless while the strategy fails the causality check") for name in CHECKS[1:]]
     else:
+        note(progress, "costs")
         doubled = run(frames, cls(**params), **costs(config, 2)).equity
         once, twice = (float(e.iloc[-1] / e.iloc[0] - 1) for e in (result.equity, doubled))
         checks.append(check("costs", "pass" if once > 0 and twice > 0 else "fail", f"{once:+.1%} as configured, {twice:+.1%} with doubled costs"))
+        note(progress, "fill_detail")
         checks.append(check("fill_detail", "n/a", "stops and targets are not supported on several markets"))
+        note(progress, "random_timing")
         table = result.targets
         if np.ptp(table.to_numpy(), axis=0).max() == 0:
             checks.append(check("random_timing", "fail", "the positions never change: there is no timing to tell apart from luck"))
@@ -155,30 +164,50 @@ def validate(cls, frames, config, params=None):
                                                   **costs(config)).equity, periods)["sharpe"] for shift in shifts])
             copies = np.array([np.array_equal(np.roll(held, shift, axis=0), held) for shift in shifts])
             checks.append({**judge_timing(real, others, copies, config), "distribution": charts.histogram(others)})
+        note(progress, "perturbed_prices")
         noise, count = settings["noise"], settings["perturbations"]
         values = np.array([engine.metrics(run({s: stats.perturb(f, noise, rng) for s, f in frames.items()}, cls(**params), **costs(config)).equity,
                                           periods)["sharpe"] for _ in range(count)])  # independent noise on each market
-        share = float((values > 0).mean())
-        checks.append(check("perturbed_prices", "pass" if share >= settings["min_positive_perturbations"] else "fail",
-                            f"Sharpe stays positive on {share:.0%} of {count} noisy histories (median {np.median(values):.2f})",
-                            share_positive=share, distribution=charts.histogram(values)))
+        shuffled = []
+        for _ in range(resamples_of(config)):  # the same blocks for every market, so that their links are kept
+            where = stats.block_indices(n, stats.RESAMPLE_BLOCK, rng)
+            shuffled.append(engine.metrics(run({s: stats.block_resample(f, rng, indices=where) for s, f in frames.items()}, cls(**params),
+                                               **costs(config)).equity, periods)["sharpe"])
+        checks.append(judge_perturbation(values, engine.metrics(result.equity, periods)["sharpe"], count, config, np.array(shuffled)))
+        note(progress, "out_of_sample")
         cut = split_point(first, config)
         later = engine.metrics(run(frames, cls(**params), trade_from=cut, **costs(config)).equity, periods)["sharpe"]
         tail = {s: f.loc[cut:] for s, f in frames.items()}
         equal = pd.DataFrame(1 / len(frames), index=tail[next(iter(tail))].index, columns=list(frames))
         hold = engine.metrics(run(tail, Replay(equal), **costs(config)).equity, periods)["sharpe"]
         status = "fail" if later <= 0 else "warn" if later < hold else "pass"
-        checks.append(check("out_of_sample", status, f"from {cut:%Y-%m-%d}: Sharpe {later:.2f} against {hold:.2f} for equal weights held"))
+        checks.append(check("out_of_sample", status, f"from {cut:%Y-%m-%d}: Sharpe {later:.2f} against {hold:.2f} for equal weights held",
+                            sharpe=later, buy_and_hold=hold))
+        note(progress, "deflated_sharpe")
         train = {s: f.loc[f.index < cut] for s, f in frames.items()}
         allowed = [c for c in combinations(cls.grid, cls.params) if build(cls, c) is not None]
         sharpes = [engine.metrics(run(train, cls(**c), **costs(config)).equity, periods)["sharpe"] / np.sqrt(periods) for c in allowed]
         mine = engine.returns(run(train, cls(**params), **costs(config)).equity)
-        checks.append(judge_deflated(mine, sharpes, config, periods, len(allowed), cut, bool(cls.grid)))
+        checks.append(judge_deflated(mine, sharpes, config, periods, len(allowed), cut, bool(cls.grid), recorded))
+        note(progress, "overfitting")
         if cls.grid:
             returns = np.column_stack([clean_returns(run(frames, cls(**c), **costs(config)).equity) for c in allowed])
             checks.append(judge_overfitting(returns, len(allowed), config, periods))
         else:
             checks.append(check("overfitting", "n/a", "no grid declared: there is no choice among variants to test"))
     failed = [c["check"] for c in checks if c["status"] == "fail"]
-    return {"strategy": cls.__name__, "params": params, "markets": list(frames), "start": str(first.index[0].date()), "end": str(first.index[-1].date()),
-            "verdict": "rejected" if failed else "not rejected", "failed": failed, "checks": checks}
+    from backproof.validate import judge_gates, track_figures
+    counted = "orders filled (closed trades are not counted over several markets)"
+    if checks[0]["status"] == "fail":
+        gates, figures = judge_gates(config, 0, 0, 0, checks[-1], counted, "figures are meaningless while the strategy fails the causality check"), {}
+    else:
+        equal = run(frames, Replay(pd.DataFrame(1 / len(frames), index=first.index, columns=list(frames))), **costs(config)).equity
+        total = lambda e: float(e.iloc[-1] / e.iloc[0] - 1)  # noqa: E731
+        gates = judge_gates(config, result.trades, total(result.equity), total(equal), next(c for c in checks if c["check"] == "out_of_sample"), counted,
+                            equity=result.equity, periods=periods)
+        figures = track_figures(result.equity, periods, equal, result.targets.abs().sum(axis=1), result.trades)
+    from backproof.validate import plain_verdict
+    result = {"strategy": cls.__name__, "params": params, "markets": list(frames), "start": str(first.index[0].date()), "end": str(first.index[-1].date()),
+              "verdict": "rejected" if failed else "not rejected", "failed": failed, "checks": checks, "gates": gates, "figures": figures}
+    result["summary"] = plain_verdict(result, cls.__name__)
+    return result

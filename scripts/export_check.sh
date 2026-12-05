@@ -4,7 +4,9 @@ set -euo pipefail
 src="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-repo="$(sed -n 's/^git clone \(https:[^ ]*\) .*/\1/p' "$src/README.md")"
+# the public repository: the `Repository` URL of pyproject.toml (the README no longer has a `git clone` line)
+repo="$(sed -n 's/^Repository = "\(https:[^"]*\)".*/\1/p' "$src/pyproject.toml")"
+[ -n "$repo" ] || { echo "no Repository URL in pyproject.toml"; exit 1; }
 email="171977920+example@users.noreply.github.com"
 bash "$src/scripts/publish_update.sh" "$tmp/out" "$repo" "release" "$email" "release check" >/dev/null
 bash "$src/scripts/scan.sh" "$tmp/out" "$1" | grep -qx SCAN-CLEAN || { bash "$src/scripts/scan.sh" "$tmp/out" "$1"; exit 1; }
